@@ -1,0 +1,129 @@
+# GenRyk
+
+A sandbox continent generator. Roll a seed and it builds a whole landmass —
+coastlines, mountain ranges, rivers, lakes and biomes — then lets you pan
+around it, draw borders and name places.
+
+*Working title. Original idea by Ryker.*
+
+## Quick start
+
+```bash
+cd ~/genryk
+pip install --user -r requirements.txt     # numpy + pygame
+python3 main.py
+```
+
+Options: `python3 main.py --seed 4242 --size large`
+
+## Controls
+
+| Input | Does |
+| --- | --- |
+| Drag, or arrow keys | Pan the map |
+| Mouse wheel | Zoom at the cursor |
+| `F` | Fit the continent to the window |
+| `G` | New random seed |
+| `R` | Regenerate with the current settings |
+| `1`–`5` | Switch layer (biomes, elevation, temperature, rainfall, relief) |
+| `P` / `B` / `L` | Pan, Border or Label tool |
+| `H` | Help overlay |
+| `Ctrl+S` / `Ctrl+O` | Save / load a map |
+| `Ctrl+E` | Export a PNG |
+
+**Border tool** — click to drop points, `Enter` or right-click to finish,
+`Backspace` to remove the last point, `Esc` to abandon the line. Each border
+gets its own colour.
+
+**Label tool** — click where you want the name, type it, `Enter` to place.
+
+Saved maps land in `maps/`, exported images in `exports/`. A save file holds
+the seed, the slider settings and your borders and labels, so a map is a few
+hundred bytes rather than an image.
+
+## How a continent gets built
+
+Each stage feeds the next, which is why the results hold together rather than
+looking like separate noise fields stacked up:
+
+1. **Land shape** — fractal noise, then *domain warping* (every sample pulled
+   sideways by a second noise field) so coastlines grow fjords and peninsulas
+   instead of smooth arcs. Lobes are strung along a wandering spine so you get
+   one cohesive continent with bays and capes.
+2. **Mountains** — long sinuous *belts* decide where ranges can exist; ridged
+   noise supplies the crests. Ranges end up inland and leave the coastal shelf
+   comparatively flat.
+3. **Hypsometric curve** — most land is pushed low, so high ground is rare and
+   the snow line sits on ridges rather than swallowing the interior.
+4. **Water** — oceans are the water connected to the map edge. Inland hollows
+   get filled by priority flood so every cell drains somewhere; D8 flow
+   accumulation then routes rain downhill, and the wettest few percent become
+   rivers. Hollows the fill had to raise become lakes.
+5. **Climate** — temperature is latitude minus an altitude lapse rate.
+   Rainfall is simulated by marching air along prevailing winds (trade
+   easterlies in the tropics, westerlies mid-latitude): it picks up moisture
+   over water and dumps it over rising ground, which is what produces wet
+   windward coasts and dry rain shadows behind the ranges.
+6. **Biomes** — classified from temperature, rainfall and altitude, with local
+   overrides for beaches, wetlands, alpine rock and snow.
+
+## How it gets drawn
+
+The simulation runs on a grid of cells, but the map is not drawn by enlarging
+those cells. Zoomed in, the view resamples the underlying fields *between*
+cells and reclassifies from the resampled values, so coastlines and biome
+edges land on smooth contours rather than steps. Lake shores come from
+comparing two resampled surfaces — the ground, and the level the depression
+fill had to raise it to — so they follow the terrain. Rivers are traced
+downstream from every headwater into polylines and rounded off by corner
+cutting, then drawn as lines that widen downstream, which is why they meander
+instead of climbing a staircase of grid cells.
+
+Resampling a whole screen costs about a fifth of a second, far too slow to do
+on every frame of a drag. So the view keeps a cheap picture at one pixel per
+cell that is always ready, and rebuilds the detailed one a moment after the
+camera stops. Panning shows the cheap one; the crisp version arrives when you
+let go.
+
+## Layout
+
+```
+main.py                     entry point
+genryk/
+  config.py                 GenParams - every knob, serialisable
+  generation/
+    noise.py                value noise, fBm, ridged fBm, blur
+    heightmap.py            continent shaping, domain warp, mountain belts
+    hydrology.py            oceans, depression filling, flow, rivers, lakes
+    climate.py              temperature and simulated rainfall
+    biomes.py               biome classification
+    world.py                World object - orchestrates a full generate()
+  render/
+    palette.py              biome colours and layer ramps
+    renderer.py             world -> pixels, hillshading
+  ui/
+    widgets.py              buttons, sliders, toggles, text boxes
+    camera.py               pan / zoom transform
+    sidebar.py              the control panel
+    app.py                  window, main loop, tools, file I/O
+tests/test_generation.py    sanity checks - python3 tests/test_generation.py
+```
+
+The generator never imports pygame, so it can be driven from a script or a
+future game without opening a window.
+
+## Next up
+
+Rough order of what would add the most:
+
+- **Sub-cell terrain detail** — zooming in now gives smooth shapes, but no new
+  *information*: there is nothing between cells but interpolation, so a close
+  view looks soft. Adding extra noise octaves keyed to world position would
+  give real detail at any magnification.
+- **Named regions** — flood-fill a biome area, give it a name, and have labels
+  attach to regions rather than points.
+- **Settlements** — score every cell on fresh water, flat ground and coast
+  access, then drop towns on the best spots.
+- **Save as a world file** the future game can load: biome grid, rivers,
+  borders and names together.
+- **Plate tectonics** for mountain placement, if the belts ever feel too random.
