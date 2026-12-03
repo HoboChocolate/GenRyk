@@ -16,6 +16,15 @@ python3 main.py
 
 Options: `python3 main.py --seed 4242 --size large`
 
+## Interface
+
+The **toolbar** across the top holds the things you *do*: regenerate, pick a
+tool, save, load, export. The **sidebar** holds the things you *set*: the seed
+and size, the land, climate and water sliders, which layer to show and which
+overlays. If the window is too narrow for every toolbar group, the least
+important ones drop out from the right - everything there has a keyboard
+shortcut too, so nothing becomes unreachable.
+
 ## Controls
 
 | Input | Does |
@@ -23,6 +32,7 @@ Options: `python3 main.py --seed 4242 --size large`
 | Drag, or arrow keys | Pan the map |
 | Mouse wheel | Zoom at the cursor |
 | `F` | Fit the continent to the window |
+| `F11` | Full screen on or off (`Esc` also leaves) |
 | `G` | New random seed |
 | `R` | Regenerate with the current settings |
 | `1`–`5` | Switch layer (biomes, elevation, temperature, rainfall, relief) |
@@ -111,9 +121,11 @@ genryk/
     palette.py              biome colours and layer ramps
     renderer.py             world -> pixels, hillshading
   ui/
-    widgets.py              buttons, sliders, toggles, text boxes
+    widgets.py              buttons, sliders, toggles, radio lists, text boxes
     camera.py               pan / zoom transform
-    sidebar.py              the control panel
+    mapview.py              the three cached pictures, and river drawing
+    toolbar.py              the action bar across the top
+    sidebar.py              the settings panel
     app.py                  window, main loop, tools, file I/O
 tests/test_generation.py    sanity checks - python3 tests/test_generation.py
 ```

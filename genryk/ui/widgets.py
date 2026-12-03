@@ -9,11 +9,26 @@ class Fonts:
     """Lazily built font set, so callers never touch pygame.font directly."""
 
     def __init__(self):
+        self.tiny = pygame.font.Font(None, 16)
         self.small = pygame.font.Font(None, 19)
         self.body = pygame.font.Font(None, 22)
         self.head = pygame.font.Font(None, 26)
         self.title = pygame.font.Font(None, 32)
         self.map_label = pygame.font.Font(None, 24)
+
+
+def draw_text_in(surf, font, text, rect, colour=P.UI_TEXT):
+    """Centre text inside a rect, horizontally and vertically."""
+    img = font.render(str(text), True, colour)
+    surf.blit(img, img.get_rect(center=rect.center))
+
+
+def fit_font(fonts, text, width, candidates=None):
+    """Largest of the given fonts whose rendering of ``text`` fits ``width``."""
+    for font in (candidates or (fonts.body, fonts.small, fonts.tiny)):
+        if font.size(str(text))[0] <= width:
+            return font
+    return fonts.tiny
 
 
 def draw_text(surf, font, text, pos, colour=P.UI_TEXT, centre=False, right=False):
@@ -101,8 +116,8 @@ class Button(Widget):
             bg = P.UI_ACCENT_DIM
         pygame.draw.rect(surf, bg, self.rect, border_radius=5)
         pygame.draw.rect(surf, P.UI_LINE, self.rect, 1, border_radius=5)
-        draw_text(surf, fonts.body, self.label,
-                  (self.rect.centerx, self.rect.y + 7), fg, centre=True)
+        font = fit_font(fonts, self.label, self.rect.w - 12)
+        draw_text_in(surf, font, self.label, self.rect, fg)
 
 
 class Toggle(Widget):
@@ -278,13 +293,69 @@ class SegmentedControl(Widget):
 
     def draw(self, surf, fonts, mouse):
         current = self.get_value()
-        for value, rect in self._cells():
+        cells = self._cells()
+        # One font for the whole control, sized so the longest label fits its
+        # cell. Picking per cell would leave the row looking ragged.
+        widest = max((self.labeller(v) for v, _ in cells),
+                     key=lambda t: fonts.body.size(t)[0], default="")
+        font = fit_font(fonts, widest, cells[0][1].w - 8) if cells else fonts.body
+        for value, rect in cells:
             active = value == current
             hover = rect.collidepoint(mouse)
             bg = P.UI_ACCENT_DIM if active else (P.UI_PANEL_ALT if hover else P.UI_PANEL)
             pygame.draw.rect(surf, bg, rect, border_radius=5)
             pygame.draw.rect(surf, P.UI_LINE, rect, 1, border_radius=5)
-            font = fonts.small if len(self.options) > 3 else fonts.body
-            draw_text(surf, font, self.labeller(value),
-                      (rect.centerx, rect.y + (9 if font is fonts.small else 7)),
-                      P.UI_TEXT if active else P.UI_TEXT_DIM, centre=True)
+            draw_text_in(surf, font, self.labeller(value), rect,
+                         P.UI_TEXT if active else P.UI_TEXT_DIM)
+
+
+class RadioList(Widget):
+    """One option per row. Used where a segmented row would squash the labels."""
+
+    ROW = 27
+
+    def __init__(self, label, options, get_value, on_change, labeller=None,
+                 hints=None):
+        super().__init__(label)
+        self.options = list(options)
+        self.get_value = get_value
+        self.on_change = on_change
+        self.labeller = labeller or (lambda v: str(v).title())
+        self.hints = hints or {}
+        self.height = self.ROW * len(self.options)
+
+    def _rows(self):
+        return [
+            (value, pygame.Rect(self.rect.x, self.rect.y + i * self.ROW,
+                                self.rect.w, self.ROW - 2))
+            for i, value in enumerate(self.options)
+        ]
+
+    def handle(self, event, mouse):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for value, rect in self._rows():
+                if rect.collidepoint(mouse):
+                    self.on_change(value)
+                    return True
+        return False
+
+    def draw(self, surf, fonts, mouse):
+        current = self.get_value()
+        for value, rect in self._rows():
+            active = value == current
+            hover = rect.collidepoint(mouse)
+            if active or hover:
+                pygame.draw.rect(surf, P.UI_ACCENT_DIM if active else P.UI_PANEL_ALT,
+                                 rect, border_radius=4)
+            cx = rect.x + 13
+            pygame.draw.circle(surf, P.UI_ACCENT if active else P.UI_LINE,
+                               (cx, rect.centery), 6, 0 if active else 1)
+            if active:
+                pygame.draw.circle(surf, P.UI_PANEL, (cx, rect.centery), 2)
+            draw_text(surf, fonts.body, self.labeller(value),
+                      (rect.x + 28, rect.centery - 8),
+                      P.UI_TEXT if active else P.UI_TEXT_DIM)
+            hint = self.hints.get(value)
+            if hint:
+                draw_text(surf, fonts.tiny, hint, (rect.right - 8, rect.centery - 6),
+                          P.UI_TEXT_DIM, right=True)

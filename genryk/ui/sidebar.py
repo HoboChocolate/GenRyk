@@ -5,8 +5,8 @@ import pygame
 from ..config import SIZE_PRESETS
 from ..render import renderer
 from ..render import palette as P
-from .widgets import (Button, Heading, SegmentedControl, Slider, Spacer,
-                      TextBox, Toggle, draw_text)
+from .widgets import (Heading, RadioList, SegmentedControl, Slider, Spacer,
+                      TextBox, Toggle)
 
 PAD = 14
 GAP = 7
@@ -25,10 +25,11 @@ def build(app):
     def getter(name):
         return lambda: getattr(app.params, name)
 
+    layer_hints = {name: str(i + 1) for i, name in enumerate(renderer.LAYERS)}
+
     widgets = [
         Heading("World"),
         TextBox("Seed", lambda: app.params.seed, app.set_seed, numeric=True),
-        Button("Roll a new seed", app.randomise_seed, primary=True),
         SegmentedControl("Size", list(SIZE_PRESETS.keys()),
                          lambda: app.params.size, app.set_size),
         Spacer(4),
@@ -51,27 +52,17 @@ def build(app):
         Slider("Lakes", getter("lake_amount"), setter("lake_amount")),
         Spacer(4),
 
-        Heading("View"),
-        SegmentedControl("Layer", list(renderer.LAYERS), lambda: app.layer,
-                         app.set_layer, labeller=lambda v: renderer.LAYER_LABELS[v]),
+        Heading("Layer"),
+        RadioList("Layer", list(renderer.LAYERS), lambda: app.layer,
+                  app.set_layer, labeller=lambda v: renderer.LAYER_LABELS[v],
+                  hints=layer_hints),
+        Spacer(6),
+
+        Heading("Overlays"),
         Toggle("Rivers", lambda: app.show_rivers, app.set_show_rivers),
         Toggle("Shaded relief", lambda: app.shaded, app.set_shaded),
         Toggle("Grid", lambda: app.show_grid, app.set_show_grid),
         Toggle("Annotations", lambda: app.show_annotations, app.set_show_annotations),
-        Spacer(4),
-
-        Heading("Tools"),
-        SegmentedControl("Tool", ["pan", "border", "label"], lambda: app.mode,
-                         app.set_mode, labeller=lambda v: v.title()),
-        Button("Undo last", app.undo_annotation),
-        Button("Clear annotations", app.clear_annotations),
-        Spacer(4),
-
-        Heading("Project"),
-        Button("Regenerate", app.regenerate, primary=True),
-        Button("Export PNG", app.export_png),
-        Button("Save map", app.save_project),
-        Button("Load map", app.load_project),
     ]
     return widgets
 

@@ -13,18 +13,20 @@ from ..config import Annotations, GenParams
 from ..generation.world import generate
 from ..render import palette as P
 from ..render import renderer
+from . import toolbar as tb
 from .camera import Camera
 from .mapview import MapView, draw_rivers
 from .sidebar import Sidebar
+from .toolbar import Toolbar
 from .widgets import Fonts, draw_text
 
 STATUS_H = 26
-TOPBAR_H = 38
 
 HELP_LINES = [
     ("Drag / arrow keys", "pan the map"),
     ("Mouse wheel", "zoom at the cursor"),
     ("F", "fit the continent to the window"),
+    ("F11", "full screen on or off"),
     ("G", "regenerate with a new seed"),
     ("R", "regenerate with the current settings"),
     ("1 - 5", "switch layer"),
@@ -57,6 +59,8 @@ class App:
         self.show_annotations = True
         self.mode = "pan"
         self.show_help = False
+        self.fullscreen = False
+        self._windowed_size = (config.WINDOW_W, config.WINDOW_H)
 
         self.world = None
         self.needs_regen = False
@@ -76,27 +80,62 @@ class App:
         self.camera = Camera(self._view_rect(), self.params.width(),
                              self.params.height(),
                              on_change=self.view.camera_moved)
+        self.toolbar = Toolbar(self, self._toolbar_rect())
         self.sidebar = Sidebar(self, self._sidebar_rect())
+        self._relayout()
 
         self.regenerate()
 
     # ---------------------------------------------------------------- layout
+    def _toolbar_rect(self):
+        w, _ = self.screen.get_size()
+        return pygame.Rect(0, 0, w, tb.HEIGHT)
+
     def _sidebar_rect(self):
-        w, h = self.screen.get_size()
-        return pygame.Rect(0, 0, config.SIDEBAR_W, h)
+        _, h = self.screen.get_size()
+        return pygame.Rect(0, tb.HEIGHT, config.SIDEBAR_W,
+                           max(h - tb.HEIGHT - STATUS_H, 1))
 
     def _view_rect(self):
         w, h = self.screen.get_size()
-        return pygame.Rect(config.SIDEBAR_W, TOPBAR_H,
+        return pygame.Rect(config.SIDEBAR_W, tb.HEIGHT,
                            max(w - config.SIDEBAR_W, 1),
-                           max(h - TOPBAR_H - STATUS_H, 1))
+                           max(h - tb.HEIGHT - STATUS_H, 1))
 
-    def _on_resize(self, size):
-        self.screen = pygame.display.set_mode(
-            (max(size[0], config.MIN_WINDOW_W), max(size[1], config.MIN_WINDOW_H)),
-            pygame.RESIZABLE)
+    def _relayout(self):
+        self.toolbar.rect = self._toolbar_rect()
+        self.toolbar.layout(self.fonts)
         self.sidebar.resize(self._sidebar_rect())
         self.camera.resize(self._view_rect())
+
+    def _on_resize(self, size):
+        # While full screen the window manager owns the size. Re-setting the
+        # mode here would quietly drop back out of it.
+        if not self.fullscreen:
+            self.screen = pygame.display.set_mode(
+                (max(size[0], config.MIN_WINDOW_W),
+                 max(size[1], config.MIN_WINDOW_H)), pygame.RESIZABLE)
+        self._relayout()
+
+    def toggle_fullscreen(self):
+        if self.fullscreen:
+            size = self._windowed_size
+            self.screen = pygame.display.set_mode(size, pygame.RESIZABLE)
+            self.fullscreen = False
+        else:
+            self._windowed_size = self.screen.get_size()
+            # (0, 0) asks SDL for the current desktop resolution.
+            self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            self.fullscreen = True
+        self._relayout()
+        self.notify("Full screen - F11 or Esc to leave" if self.fullscreen
+                    else "Windowed")
+
+    def fit_view(self):
+        self.camera.fit()
+
+    def toggle_help(self):
+        self.show_help = not self.show_help
 
     # ------------------------------------------------------------ generation
     def mark_dirty(self):
@@ -251,6 +290,7 @@ class App:
         self.history = (["border"] * len(self.annotations.borders)
                         + ["label"] * len(self.annotations.labels))
         self.sidebar = Sidebar(self, self._sidebar_rect())
+        self._relayout()
         self.regenerate(refit=True)
         self.notify(f"Loaded {os.path.basename(path)}")
 
@@ -373,29 +413,6 @@ class App:
             target.blit(img, img.get_rect(center=box.center))
             pygame.draw.circle(target, P.UI_ACCENT, pos, 4)
 
-    def _draw_topbar(self):
-        w, _ = self.screen.get_size()
-        bar = pygame.Rect(config.SIDEBAR_W, 0, w - config.SIDEBAR_W, TOPBAR_H)
-        pygame.draw.rect(self.screen, P.UI_PANEL_ALT, bar)
-        pygame.draw.line(self.screen, P.UI_LINE, (bar.x, bar.bottom - 1),
-                         (bar.right, bar.bottom - 1), 1)
-        draw_text(self.screen, self.fonts.head, config.APP_NAME, (bar.x + 14, 8))
-        draw_text(self.screen, self.fonts.small,
-                  "working title - continent generator", (bar.x + 104, 14),
-                  P.UI_TEXT_DIM)
-
-        hint = {
-            "pan": "Pan: drag to move, wheel to zoom",
-            "border": "Border: click to add points, Enter to finish, Esc to cancel",
-            "label": "Label: click the map, type a name, Enter to place",
-        }[self.mode]
-        draw_text(self.screen, self.fonts.small, hint, (bar.right - 14, 14),
-                  P.UI_ACCENT, right=True)
-
-        if self.needs_regen:
-            img = self.fonts.small.render("settings changed - press R", True, P.UI_WARN)
-            self.screen.blit(img, img.get_rect(topright=(bar.right - 14, 21)))
-
     def _draw_status(self):
         w, h = self.screen.get_size()
         bar = pygame.Rect(0, h - STATUS_H, w, STATUS_H)
@@ -411,8 +428,25 @@ class App:
             if described:
                 text = described
         draw_text(self.screen, self.fonts.small, text, (12, bar.y + 5))
+
+        right = w - 12
         draw_text(self.screen, self.fonts.small, f"zoom {self.camera.zoom:.1f}x",
-                  (w - 12, bar.y + 5), P.UI_TEXT_DIM, right=True)
+                  (right, bar.y + 5), P.UI_TEXT_DIM, right=True)
+        right -= self.fonts.small.size("zoom 00.0x")[0] + 18
+
+        if self.needs_regen:
+            label = "settings changed - press R"
+            draw_text(self.screen, self.fonts.small, label, (right, bar.y + 5),
+                      P.UI_WARN, right=True)
+            right -= self.fonts.small.size(label)[0] + 18
+
+        hint = {
+            "pan": "Drag to move, wheel to zoom",
+            "border": "Click to add points, Enter to finish, Esc to cancel",
+            "label": "Click the map, type a name, Enter to place",
+        }[self.mode]
+        draw_text(self.screen, self.fonts.small, hint, (right, bar.y + 5),
+                  P.UI_ACCENT, right=True)
 
     def _draw_toast(self):
         if time.time() > self.toast_until or not self.toast:
@@ -444,10 +478,11 @@ class App:
             y += 26
 
     def draw(self):
+        mouse = pygame.mouse.get_pos()
         self.screen.fill(P.UI_BG)
         self._draw_map()
-        self._draw_topbar()
-        self.sidebar.draw(self.screen, self.fonts, pygame.mouse.get_pos())
+        self.toolbar.draw(self.screen, self.fonts, mouse)
+        self.sidebar.draw(self.screen, self.fonts, mouse)
         self._draw_status()
         self._draw_toast()
         if self.show_help:
@@ -530,23 +565,27 @@ class App:
             self.undo_annotation()
             return
 
-        if event.key == pygame.K_ESCAPE:
+        if event.key == pygame.K_F11:
+            self.toggle_fullscreen()
+        elif event.key == pygame.K_ESCAPE:
             if self.show_help:
                 self.show_help = False
-            else:
+            elif self.current_border:
                 self.current_border = None
+            elif self.fullscreen:
+                self.toggle_fullscreen()
         elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             self.finish_border()
         elif event.key == pygame.K_BACKSPACE:
             self.undo_annotation()
         elif event.key == pygame.K_f:
-            self.camera.fit()
+            self.fit_view()
         elif event.key == pygame.K_g:
             self.randomise_seed()
         elif event.key == pygame.K_r:
             self.regenerate()
         elif event.key == pygame.K_h or event.key == pygame.K_F1:
-            self.show_help = not self.show_help
+            self.toggle_help()
         elif event.key == pygame.K_p:
             self.set_mode("pan")
         elif event.key == pygame.K_b:
@@ -573,6 +612,8 @@ class App:
                     self._handle_key(event)
                     if self.pending_label is not None:
                         continue
+                if self.toolbar.handle(event, mouse):
+                    continue
                 if self.sidebar.handle(event, mouse):
                     continue
                 if not self._typing() or event.type != pygame.KEYDOWN:
