@@ -79,11 +79,20 @@ downstream from every headwater into polylines and rounded off by corner
 cutting, then drawn as lines that widen downstream, which is why they meander
 instead of climbing a staircase of grid cells.
 
-Resampling a whole screen costs about a fifth of a second, far too slow to do
-on every frame of a drag. So the view keeps a cheap picture at one pixel per
-cell that is always ready, and rebuilds the detailed one a moment after the
-camera stops. Panning shows the cheap one; the crisp version arrives when you
-let go.
+Resampling a whole screen is far too slow to do on every frame of a drag, and
+how slow depends on both the display and the machine - a 3440x1440 monitor is
+four times the work of a 1400x860 window. So the view keeps a cheap picture at
+one pixel per cell that is always ready, and rebuilds the detailed one a moment
+after the camera stops. Panning shows the cheap one; the crisp version arrives
+when you let go.
+
+The detailed picture is rendered within a pixel budget that retunes itself from
+how long the last rebuild actually took, aiming at about an eighth of a second,
+then scaled to the area it covers. On a big display that trades a little
+sharpness for a pause short enough not to feel like a freeze, and on a fast
+machine it simply renders more. Zoomed out, the whole world is pre-scaled once
+per zoom level so panning costs a blit rather than a rescale of several million
+pixels.
 
 ## Layout
 

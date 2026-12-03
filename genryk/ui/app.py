@@ -266,8 +266,8 @@ class App:
         big = pygame.surfarray.make_surface(
             np.ascontiguousarray(rgb.transpose(1, 0, 2)))
         if self.show_rivers:
-            draw_rivers(big, self.world, lambda wx, wy: (wx * scale, wy * scale),
-                        scale)
+            draw_rivers(big, self.world,
+                        lambda wx, wy: (wx * scale, wy * scale), scale)
         if self.show_annotations:
             self._draw_annotations(big, scale=scale, origin=(0, 0), world_space=True)
         path = os.path.join(self._project_dir("exports"),
