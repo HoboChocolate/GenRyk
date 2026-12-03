@@ -26,7 +26,7 @@ from ..render import renderer
 DETAIL_DELAY = 0.09         # seconds of stillness before upgrading the picture
 DETAIL_MIN_ZOOM = 1.2       # below this, one pixel per cell is already enough
 DETAIL_MARGIN = 0.10        # render a little beyond the view so small pans hold
-DETAIL_TARGET_MS = 130.0    # how long a rebuild is allowed to take
+DETAIL_TARGET_MS = 180.0    # how long a rebuild is allowed to take
 DETAIL_MIN_PIXELS = 350_000
 DETAIL_MAX_PIXELS = 6_000_000
 POLYLINE_ZOOM = 3.0         # below this, rivers draw as whole paths
@@ -78,12 +78,15 @@ class MapView:
     def _detail_covers(self, camera):
         if self.detail is None or self.detail_zoom != camera.zoom:
             return False
-        if self.detail_layer != (self.app.layer, self.app.shaded):
+        if self.detail_layer != self._detail_key():
             return False
         x0, y0, x1, y1 = self.detail_world
         return (x0 <= camera.off_x and y0 <= camera.off_y
                 and x1 >= camera.off_x + camera.view.w / camera.zoom
                 and y1 >= camera.off_y + camera.view.h / camera.zoom)
+
+    def _detail_key(self):
+        return (self.app.layer, self.app.shaded, self.app.show_detail)
 
     def _note_build_cost(self, pixels, elapsed_ms):
         """Aim the next rebuild at DETAIL_TARGET_MS on whatever machine this is."""
@@ -121,7 +124,8 @@ class MapView:
         started = time.perf_counter()
         rgb = renderer.render_region(world, x0, y0, x0 + span_x, y0 + span_y,
                                      out_w, out_h, layer=self.app.layer,
-                                     shaded=self.app.shaded)
+                                     shaded=self.app.shaded,
+                                     detail=self.app.show_detail)
         surface = _surface_from(rgb)
         if (out_w, out_h) != (full_w, full_h):
             surface = pygame.transform.smoothscale(surface, (full_w, full_h))
@@ -131,7 +135,7 @@ class MapView:
         self.detail = surface
         self.detail_world = (x0, y0, x0 + span_x, y0 + span_y)
         self.detail_zoom = camera.zoom
-        self.detail_layer = (self.app.layer, self.app.shaded)
+        self.detail_layer = self._detail_key()
         self.detail_version += 1
 
     def _whole_world_scaled(self, camera, base):
@@ -183,7 +187,7 @@ class MapView:
                                 (int(round(sx)), int(round(sy))))
 
         if self.detail is not None and self.detail_zoom == camera.zoom \
-                and self.detail_layer == (self.app.layer, self.app.shaded):
+                and self.detail_layer == self._detail_key():
             x0, y0, _, _ = self.detail_world
             sx, sy = to_screen(x0, y0)
             target.blit(self.detail, (int(round(sx)), int(round(sy))))
@@ -209,7 +213,8 @@ class MapView:
 
         key = (round(camera.off_x, 3), round(camera.off_y, 3), camera.zoom,
                view.w, view.h, self.app.layer, self.app.shaded,
-               self.app.show_rivers, self.detail_version, id(self.base))
+               self.app.show_rivers, self.app.show_detail,
+               self.detail_version, id(self.base))
         if key != self._composite_key or self._composite is None:
             if self._composite is None or self._composite.get_size() != view.size:
                 self._composite = pygame.Surface(view.size).convert()

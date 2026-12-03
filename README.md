@@ -96,6 +96,20 @@ one pixel per cell that is always ready, and rebuilds the detailed one a moment
 after the camera stops. Panning shows the cheap one; the crisp version arrives
 when you let go.
 
+Past about four pixels per cell the view also starts **inventing terrain the
+simulation never had**. The grid holds no information between cells, so
+interpolation alone can only ever produce smooth blobs. Instead the renderer
+adds octaves of noise addressed by world coordinate - hashed from the integer
+lattice rather than drawn from a stored grid - so the same patch of ground
+gets the same detail every time it is drawn, at any zoom, and nothing crawls
+as you pan. An octave is added per doubling of zoom and faded in fractionally
+so no new band ever pops into existence, and the amplitude follows a
+ruggedness field measured when the world was built: mountains break up, plains
+and the sea floor stay smooth. Because this detail is added before the biomes
+are classified, snow lines and coastlines are redrawn around it, which is what
+gives a magnified coast its coves and islets. Turn it off with the Fine detail
+overlay toggle.
+
 The detailed picture is rendered within a pixel budget that retunes itself from
 how long the last rebuild actually took, aiming at about an eighth of a second,
 then scaled to the area it covers. On a big display that trades a little
@@ -111,7 +125,8 @@ main.py                     entry point
 genryk/
   config.py                 GenParams - every knob, serialisable
   generation/
-    noise.py                value noise, fBm, ridged fBm, blur
+    noise.py                grid fBm for generation, hashed noise for the
+                            renderer's sub-cell detail
     heightmap.py            continent shaping, domain warp, mountain belts
     hydrology.py            oceans, depression filling, flow, rivers, lakes
     climate.py              temperature and simulated rainfall

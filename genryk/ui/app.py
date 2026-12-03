@@ -55,6 +55,7 @@ class App:
         self.layer = "biomes"
         self.show_rivers = True
         self.shaded = True
+        self.show_detail = True
         self.show_grid = False
         self.show_annotations = True
         self.mode = "pan"
@@ -165,6 +166,10 @@ class App:
 
     def set_shaded(self, value):
         self.shaded = bool(value)
+        self.invalidate_surface()
+
+    def set_show_detail(self, value):
+        self.show_detail = bool(value)
         self.invalidate_surface()
 
     def set_show_grid(self, value):
@@ -302,7 +307,8 @@ class App:
         out_h = self.world.height * scale
         rgb = renderer.render_region(self.world, 0, 0, self.world.width,
                                      self.world.height, out_w, out_h,
-                                     layer=self.layer, shaded=self.shaded)
+                                     layer=self.layer, shaded=self.shaded,
+                                     detail=self.show_detail)
         big = pygame.surfarray.make_surface(
             np.ascontiguousarray(rgb.transpose(1, 0, 2)))
         if self.show_rivers:

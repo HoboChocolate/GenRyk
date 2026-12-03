@@ -61,6 +61,7 @@ def build(app):
         Heading("Overlays"),
         Toggle("Rivers", lambda: app.show_rivers, app.set_show_rivers),
         Toggle("Shaded relief", lambda: app.shaded, app.set_shaded),
+        Toggle("Fine detail", lambda: app.show_detail, app.set_show_detail),
         Toggle("Grid", lambda: app.show_grid, app.set_show_grid),
         Toggle("Annotations", lambda: app.show_annotations, app.set_show_annotations),
     ]

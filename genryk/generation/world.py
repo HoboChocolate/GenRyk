@@ -20,6 +20,7 @@ class World:
     rainfall: np.ndarray
     biomes: np.ndarray
     shade: np.ndarray
+    ruggedness: np.ndarray
     stats: dict = field(default_factory=dict)
 
     @property
@@ -75,6 +76,15 @@ def generate(params, progress=None):
     from ..render.renderer import hillshade
     shade = hillshade(elevation)
 
+    # How broken-up the ground is locally. The renderer uses this to decide
+    # where invented sub-cell detail belongs: mountains get rough, plains and
+    # the sea floor stay smooth, which is what stops added noise reading as
+    # speckle over flat ground.
+    gy, gx = np.gradient(elevation.astype(np.float32))
+    relief = np.sqrt(gx * gx + gy * gy)
+    from .noise import blur, normalise
+    ruggedness = normalise(blur(relief, 2))
+
     land = water["land"]
     land_cells = int(land.sum())
     total = land.size
@@ -102,5 +112,6 @@ def generate(params, progress=None):
         rainfall=rainfall,
         biomes=biome_ids,
         shade=shade,
+        ruggedness=ruggedness,
         stats=stats,
     )

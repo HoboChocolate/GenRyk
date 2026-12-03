@@ -13,6 +13,7 @@ import numpy as np
 
 from . import palette
 from ..generation import biomes as B
+from ..generation import noise as nz
 
 LAYERS = ("biomes", "elevation", "temperature", "rainfall", "relief")
 LAYER_LABELS = {
@@ -24,6 +25,16 @@ LAYER_LABELS = {
 }
 
 BASE_EXAGGERATION = 14.0
+SUN_ALTITUDE = 45.0
+FLAT_SHADE = float(np.sin(np.radians(SUN_ALTITUDE)))   # hillshade of level ground
+
+# Sub-cell detail. The simulation runs on cells, so magnifying past one pixel
+# per cell has nothing real to show. These octaves invent the finer terrain the
+# grid was too coarse to hold, keyed to world position so it never crawls.
+DETAIL_AMPLITUDE = 0.055     # in elevation units, at full ruggedness
+DETAIL_FLOOR = 0.25          # how much detail flat ground still gets
+DETAIL_MAX_OCTAVES = 4.0
+DETAIL_DIVISOR = 2           # detail grid is this much coarser than the output
 
 
 # --------------------------------------------------------------- sampling
@@ -59,7 +70,8 @@ def smooth_sample(field, ys, xs):
 
 
 # --------------------------------------------------------------- shading
-def hillshade(elev, azimuth=315.0, altitude=45.0, exaggeration=BASE_EXAGGERATION):
+def hillshade(elev, azimuth=315.0, altitude=SUN_ALTITUDE,
+              exaggeration=BASE_EXAGGERATION):
     """Classic shaded relief. Returns 0..1, 1 = fully lit."""
     gy, gx = np.gradient(elev.astype(np.float32))
     gx = gx * exaggeration
@@ -155,8 +167,43 @@ def render_layer(world, layer="biomes", shaded=True):
                     world.shade, shaded, coast_width=1)
 
 
+def detail_octaves(scale):
+    """How many octaves of invented detail the current magnification supports.
+
+    One more octave per doubling of zoom, and fractional, so the finest band
+    fades in instead of appearing all at once. Capped so that the finest
+    wavelength stays a couple of pixels wide - beyond that it would alias into
+    speckle rather than read as terrain.
+    """
+    if scale <= 1.0:
+        return 0.0
+    return float(np.clip(np.log2(scale) - 1.5, 0.0, DETAIL_MAX_OCTAVES))
+
+
+def _detail_field(world, x0, y0, span_x, span_y, out_w, out_h, octaves):
+    """Sub-cell elevation detail, evaluated coarse and smoothed up.
+
+    Evaluated on a grid coarser than the output because the hash is the most
+    expensive thing in the renderer, and the finest band survives the upsample
+    well enough that paying for it per output pixel is not worth the
+    resolution it would cost elsewhere.
+    """
+    dh = max(2, out_h // DETAIL_DIVISOR)
+    dw = max(2, out_w // DETAIL_DIVISOR)
+    dys = (y0 + (np.arange(dh, dtype=np.float32) + 0.5) * (span_y / dh))[:, None]
+    dxs = (x0 + (np.arange(dw, dtype=np.float32) + 0.5) * (span_x / dw))[None, :]
+
+    coarse = nz.detail_at(dxs, dys, int(world.params.seed), octaves)
+    if coarse is None:
+        return None
+
+    uys = ((np.arange(out_h, dtype=np.float32) + 0.5) * (dh / out_h) - 0.5)[:, None]
+    uxs = ((np.arange(out_w, dtype=np.float32) + 0.5) * (dw / out_w) - 0.5)[None, :]
+    return smooth_sample(coarse, uys, uxs)
+
+
 def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
-                  shaded=True):
+                  shaded=True, detail=True):
     """Resample the rectangle (x0, y0)-(x1, y1) in cell space to out_w x out_h.
 
     Water bodies are recovered from the resampled fields rather than scaled up
@@ -171,7 +218,20 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
     ys = (y0 + (np.arange(out_h, dtype=np.float32) + 0.5) * (span_y / out_h))[:, None]
     xs = (x0 + (np.arange(out_w, dtype=np.float32) + 0.5) * (span_x / out_w))[None, :]
 
-    elev = smooth_sample(world.elevation, ys, xs)
+    base_elev = smooth_sample(world.elevation, ys, xs)
+    elev = base_elev
+    scale = out_w / span_x
+
+    octaves = detail_octaves(scale) if detail else 0.0
+    added = None
+    if octaves > 0.0:
+        field = _detail_field(world, x0, y0, span_x, span_y, out_w, out_h, octaves)
+        if field is not None:
+            rough = smooth_sample(world.ruggedness, ys, xs)
+            added = (DETAIL_AMPLITUDE * (DETAIL_FLOOR
+                                         + (1.0 - DETAIL_FLOOR) * rough)) * field
+            elev = elev + added
+
     temp = smooth_sample(world.temperature, ys, xs)
     rain = smooth_sample(world.rainfall, ys, xs)
     filled = smooth_sample(water["filled"], ys, xs)
@@ -180,12 +240,22 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
     near_fresh = smooth_sample(water["near_fresh"].astype(np.float32), ys, xs) > 0.5
     near_ocean = smooth_sample(water["near_ocean"].astype(np.float32), ys, xs) > 0.5
 
-    land = elev >= sea
-    ocean = (~land) & (ocean_w > 0.5)
-    # A lake surface sits above the ground the fill had to bury, so comparing
-    # the two resampled surfaces gives a shoreline that follows the terrain.
-    lake = ((filled - elev) > water["lake_threshold"]) & land
-    lake |= (~land) & ~ocean
+    # Where water is allowed to be is decided from the *simulated* surface,
+    # and only then does the detailed ground decide whether it is wet. Testing
+    # invented detail against the fill surface directly would read every dip in
+    # a dry field as a lake.
+    below = elev < sea
+    lake_region = (filled - base_elev) > water["lake_threshold"]
+    inland_basin = (base_elev < sea) & (ocean_w <= 0.5)
+
+    # The ocean mask is allowed to spread about a cell inland, so the detailed
+    # shoreline can wander either side of the simulated one.
+    ocean = below & (ocean_w > 0.15) & ~inland_basin
+    # Inside a lake, ground pushed above the water line becomes an islet.
+    lake = (lake_region & (elev < filled)) | (inland_basin & below)
+    # Everything that is not explicitly sea or lake is land, which is what
+    # keeps stray low pixels from flooding into specks of water.
+    land = ~ocean & ~lake
     # Only used to place wetlands; the visible rivers are drawn as traced lines.
     river = land & ~lake & (river_w > 0.5)
 
@@ -196,8 +266,15 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
     # differentiating the interpolated surface: taking the slope of an
     # interpolant leaves a faint lattice wherever cell boundaries meet.
     shade = smooth_sample(world.shade, ys, xs)
+    if added is not None:
+        # The invented relief gets its own shading pass. It is genuinely smooth
+        # at pixel scale, so differentiating it is safe, and without this the
+        # new landforms would be visible only as colour, not as shape.
+        bump = hillshade(added, exaggeration=BASE_EXAGGERATION * 6.0)
+        # Flat ground hillshades to sin(sun altitude), not to 0.5. Centring on
+        # 0.5 would add a constant lift and wash the whole map out.
+        shade = np.clip(shade + (bump - FLAT_SHADE) * 0.9, 0.0, 1.0)
 
-    scale = out_w / span_x
     coast_width = int(np.clip(scale / 5.0, 1, 4))
     return _compose(layer, elev, temp, rain, biome, land, lake, shade, shaded,
                     coast_width)
