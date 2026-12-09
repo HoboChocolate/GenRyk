@@ -2,15 +2,56 @@
 
 from dataclasses import dataclass, field
 
+import pygame
+
 APP_NAME = "GenRyk"
 APP_TITLE = "GenRyk - continent generator"
 
 # --- window -----------------------------------------------------------------
-WINDOW_W = 1400
-WINDOW_H = 860
-SIDEBAR_W = 300
+# The size GenRyk is laid out at. A 1400 x 860 window does not fit a
+# 1366 x 768 laptop screen, and a window bigger than the desktop opens
+# with its own edges out of reach, so fit_to_screen() below trims these
+# to whatever the screen can take. On a big monitor nothing changes.
+FULL_WINDOW_W = 1400
+FULL_WINDOW_H = 860
+FULL_SIDEBAR_W = 300
+
+WINDOW_W = FULL_WINDOW_W
+WINDOW_H = FULL_WINDOW_H
+SIDEBAR_W = FULL_SIDEBAR_W
 MIN_WINDOW_W = 900
 MIN_WINDOW_H = 600
+
+SCREEN_MARGIN_W = 40        # left for the desktop's own edges
+SCREEN_MARGIN_H = 90        # left for the panel and the title bar
+SMALLEST_SIDEBAR_W = 220    # under this the controls stop fitting
+
+
+def fit_to_screen():
+    """Trim the window sizes to suit this screen.
+
+    Called once, after pygame.display.init() and before the window is
+    made, which is the earliest the desktop size can be asked for. On a
+    screen with room for the full size this changes nothing.
+    """
+    global WINDOW_W, WINDOW_H, SIDEBAR_W, MIN_WINDOW_W, MIN_WINDOW_H
+    try:
+        screen_w, screen_h = pygame.display.get_desktop_sizes()[0]
+    except (pygame.error, IndexError, AttributeError, TypeError):
+        return      # no desktop to ask: leave the full size alone
+    room_w = max(640, screen_w - SCREEN_MARGIN_W)
+    room_h = max(480, screen_h - SCREEN_MARGIN_H)
+    WINDOW_W = min(FULL_WINDOW_W, room_w)
+    WINDOW_H = min(FULL_WINDOW_H, room_h)
+    # The sidebar keeps its share of a narrower window, down to a floor,
+    # so the map is not squeezed out of view on a small screen.
+    SIDEBAR_W = max(SMALLEST_SIDEBAR_W,
+                    min(FULL_SIDEBAR_W,
+                        round(FULL_SIDEBAR_W * WINDOW_W / FULL_WINDOW_W)))
+    # The smallest the window may be dragged to has to fit the screen as
+    # well, or it can never be made small enough to sit on it.
+    MIN_WINDOW_W = min(MIN_WINDOW_W, WINDOW_W)
+    MIN_WINDOW_H = min(MIN_WINDOW_H, WINDOW_H)
 
 # --- world grid presets (cells) --------------------------------------------
 SIZE_PRESETS = {

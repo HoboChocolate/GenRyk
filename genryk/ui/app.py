@@ -47,6 +47,10 @@ class App:
         pygame.display.init()
         pygame.font.init()
 
+        # Ask the desktop how much room there is before making the
+        # window, so it never opens larger than the screen.
+        config.fit_to_screen()
+
         self.screen = pygame.display.set_mode(
             (config.WINDOW_W, config.WINDOW_H), pygame.RESIZABLE)
         pygame.display.set_caption(config.APP_TITLE)
