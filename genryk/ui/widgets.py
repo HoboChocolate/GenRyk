@@ -15,6 +15,7 @@ class Fonts:
         self.head = pygame.font.Font(None, 26)
         self.title = pygame.font.Font(None, 32)
         self.map_label = pygame.font.Font(None, 24)
+        self.country_label = pygame.font.Font(None, 30)
 
 
 def draw_text_in(surf, font, text, rect, colour=P.UI_TEXT):

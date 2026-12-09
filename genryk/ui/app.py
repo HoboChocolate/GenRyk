@@ -10,11 +10,13 @@ import pygame
 
 from .. import config
 from ..config import Annotations, GenParams
+from ..countries import Country
 from ..generation.world import generate
 from ..render import palette as P
 from ..render import renderer
 from . import toolbar as tb
 from .camera import Camera
+from .country_panel import CountryPanel
 from .mapview import MapView, draw_rivers
 from .sidebar import Sidebar
 from .toolbar import Toolbar
@@ -30,8 +32,9 @@ HELP_LINES = [
     ("G", "regenerate with a new seed"),
     ("R", "regenerate with the current settings"),
     ("1 - 5", "switch layer"),
-    ("P / B / L", "pan, border or label tool"),
-    ("Border tool", "click to add points, Enter to finish, Backspace to undo a point"),
+    ("P / B / L", "pan, country or label tool"),
+    ("Country tool", "click round a region, Enter to close it, Backspace undoes a point"),
+    ("Click a country", "open it again to rename or read its facts"),
     ("Label tool", "click, type the name, Enter to place"),
     ("Ctrl+S / Ctrl+O", "save or load a map"),
     ("Ctrl+E", "export a PNG"),
@@ -71,6 +74,9 @@ class App:
 
         self.current_border = None
         self.pending_label = None
+        self.country_panel = None
+        self._wash = None
+        self._wash_dirty = None
         self.history = []
         self.border_colour_index = 0
         self.dragging = False
@@ -180,7 +186,7 @@ class App:
 
     def set_mode(self, value):
         self.mode = value
-        if value != "border":
+        if value != "country":
             self.current_border = None
         if value != "label":
             self.pending_label = None
@@ -201,6 +207,8 @@ class App:
         self.invalidate_surface()
         self.needs_regen = False
 
+        self.refresh_countries()
+
         stats = self.world.stats
         self.status = (
             f"seed {self.params.seed}  |  {self.world.width}x{self.world.height}"
@@ -216,11 +224,76 @@ class App:
         return colour
 
     def finish_border(self):
-        if self.current_border and len(self.current_border["points"]) >= 2:
+        """Close the outline being drawn. Three points or more make a country."""
+        if not self.current_border:
+            return
+        points = self.current_border["points"]
+        if len(points) >= 3:
+            country = Country(points=list(points),
+                              colour=self.current_border["color"])
+            self.annotations.countries.append(country)
+            self.history.append("country")
+            self.current_border = None
+            self.open_country(country, is_new=True)
+            return
+        if len(points) == 2:
+            self.current_border["closed"] = False
             self.annotations.borders.append(self.current_border)
             self.history.append("border")
-            self.notify(f"Border placed ({len(self.current_border['points'])} points)")
+            self.notify("Line placed")
         self.current_border = None
+
+    # ------------------------------------------------------------- countries
+    def open_country(self, country, is_new=False):
+        if self.world is None:
+            return
+        self.pending_label = None
+        self.country_panel = CountryPanel(self, country, self.world, is_new=is_new)
+
+    def commit_country(self, country, is_new):
+        self.notify(f"{country.name or 'Country'} saved")
+
+    def refresh_countries(self):
+        """Re-measure every country against the current world.
+
+        Their outlines are fixed, but what is inside them is not: a new seed
+        puts different ground under the same border, and a loaded country has
+        never been measured at all, so it has nowhere to put its name yet.
+        """
+        if self.world is None:
+            return
+        from ..countries import measure
+        for country in self.annotations.countries:
+            try:
+                country.stats = measure(country, self.world)
+            except Exception:
+                country.stats = {}
+
+    def remove_country(self, country):
+        if country in self.annotations.countries:
+            self.annotations.countries.remove(country)
+            if "country" in self.history:
+                self.history.remove("country")
+            self.notify("Country removed")
+
+    def country_at(self, wx, wy):
+        """The last country drawn whose outline contains this point."""
+        from ..countries import polygon_mask
+        for country in reversed(self.annotations.countries):
+            pts = country.points
+            if len(pts) < 3:
+                continue
+            inside = False
+            n = len(pts)
+            for i in range(n):
+                ax, ay = pts[i]
+                bx, by = pts[(i + 1) % n]
+                if (ay > wy) != (by > wy):
+                    if wx < (bx - ax) * (wy - ay) / (by - ay) + ax:
+                        inside = not inside
+            if inside:
+                return country
+        return None
 
     def commit_label(self):
         if self.pending_label and self.pending_label["text"].strip():
@@ -245,6 +318,8 @@ class App:
             self.annotations.borders.pop()
         elif kind == "label" and self.annotations.labels:
             self.annotations.labels.pop()
+        elif kind == "country" and self.annotations.countries:
+            self.annotations.countries.pop()
         self.notify("Undone")
 
     def clear_annotations(self):
@@ -252,6 +327,7 @@ class App:
         self.history.clear()
         self.current_border = None
         self.pending_label = None
+        self.country_panel = None
         self.notify("Annotations cleared")
 
     # -------------------------------------------------------------- file I/O
@@ -265,10 +341,11 @@ class App:
         path = os.path.join(self._project_dir("maps"),
                             f"genryk_{self.params.seed}_{int(time.time())}.json")
         payload = {
-            "version": 1,
+            "version": 2,
             "params": self.params.__dict__,
             "borders": self.annotations.borders,
             "labels": self.annotations.labels,
+            "countries": [c.to_dict() for c in self.annotations.countries],
         }
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
@@ -291,9 +368,11 @@ class App:
             borders=[{**b, "points": [tuple(p) for p in b["points"]],
                       "color": tuple(b["color"])} for b in payload.get("borders", [])],
             labels=[{**l, "pos": tuple(l["pos"])} for l in payload.get("labels", [])],
+            countries=[Country.from_dict(c) for c in payload.get("countries", [])],
         )
         self.history = (["border"] * len(self.annotations.borders)
-                        + ["label"] * len(self.annotations.labels))
+                        + ["label"] * len(self.annotations.labels)
+                        + ["country"] * len(self.annotations.countries))
         self.sidebar = Sidebar(self, self._sidebar_rect())
         self._relayout()
         self.regenerate(refit=True)
@@ -383,6 +462,39 @@ class App:
             sx, sy = self.camera.world_to_screen(point[0], point[1])
             return (int(round(sx)), int(round(sy)))
 
+        # Countries first: a translucent wash so the map still reads through it,
+        # then the outline, then the name at the point furthest from the edge.
+        if self.annotations.countries:
+            # The wash needs per-pixel alpha, and allocating a screen-sized
+            # surface every frame is far too expensive, so one is kept and
+            # cleared. Only the area the countries actually cover is touched.
+            size = target.get_size()
+            if self._wash is None or self._wash.get_size() != size:
+                self._wash = pygame.Surface(size, pygame.SRCALPHA)
+                self._wash_dirty = None
+            if self._wash_dirty is not None:
+                self._wash.fill((0, 0, 0, 0), self._wash_dirty)
+
+            covered = None
+            for country in self.annotations.countries:
+                if len(country.points) < 3:
+                    continue
+                pts = [to_px(p) for p in country.points]
+                box = pygame.draw.polygon(self._wash, (*country.colour, 46), pts)
+                covered = box if covered is None else covered.union(box)
+            self._wash_dirty = covered
+            if covered is not None:
+                target.blit(self._wash, covered.topleft, covered)
+
+            for country in self.annotations.countries:
+                if len(country.points) < 3:
+                    continue
+                pts = [to_px(p) for p in country.points]
+                pygame.draw.lines(target, (18, 18, 22), True, pts,
+                                  max(4, int(scale * 0.5)))
+                pygame.draw.lines(target, country.colour, True, pts,
+                                  max(2, int(scale * 0.3)))
+
         borders = list(self.annotations.borders)
         if self.current_border:
             borders.append(self.current_border)
@@ -399,14 +511,23 @@ class App:
 
         font = (pygame.font.Font(None, max(14, int(24 * (scale / 3.0))))
                 if world_space else self.fonts.map_label)
-        for label in self.annotations.labels:
-            pos = to_px(label["pos"])
-            img = font.render(label["text"], True, (255, 255, 255))
-            shadow = font.render(label["text"], True, (10, 12, 18))
+        def stamp(text, pos, use_font, colour=(255, 255, 255)):
+            img = use_font.render(text, True, colour)
+            shadow = use_font.render(text, True, (10, 12, 18))
             rect = img.get_rect(center=pos)
             for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
                 target.blit(shadow, rect.move(dx, dy))
             target.blit(img, rect)
+
+        country_font = (pygame.font.Font(None, max(18, int(30 * (scale / 3.0))))
+                        if world_space else self.fonts.country_label)
+        for country in self.annotations.countries:
+            if not country.name or not country.label_at:
+                continue
+            stamp(country.name.upper(), to_px(country.label_at), country_font)
+
+        for label in self.annotations.labels:
+            stamp(label["text"], to_px(label["pos"]), font)
 
         if self.pending_label and not world_space:
             pos = to_px(self.pending_label["pos"])
@@ -448,7 +569,7 @@ class App:
 
         hint = {
             "pan": "Drag to move, wheel to zoom",
-            "border": "Click to add points, Enter to finish, Esc to cancel",
+            "country": "Click round a region, Enter to close it into a country",
             "label": "Click the map, type a name, Enter to place",
         }[self.mode]
         draw_text(self.screen, self.fonts.small, hint, (right, bar.y + 5),
@@ -490,6 +611,9 @@ class App:
         self.toolbar.draw(self.screen, self.fonts, mouse)
         self.sidebar.draw(self.screen, self.fonts, mouse)
         self._draw_status()
+        if self.country_panel is not None:
+            self.country_panel.draw(self.screen, self.fonts, mouse,
+                                    self._view_rect())
         self._draw_toast()
         if self.show_help:
             self._draw_help()
@@ -497,7 +621,9 @@ class App:
 
     # ---------------------------------------------------------------- events
     def _typing(self):
-        return self.pending_label is not None or self.sidebar.active_textbox() is not None
+        return (self.pending_label is not None
+                or self.country_panel is not None
+                or self.sidebar.active_textbox() is not None)
 
     def _handle_map_event(self, event, mouse):
         view = self._view_rect()
@@ -509,7 +635,7 @@ class App:
         if event.type == pygame.MOUSEBUTTONDOWN and view.collidepoint(mouse):
             wx, wy = self.camera.screen_to_world(*mouse)
             if event.button == 1:
-                if self.mode == "border":
+                if self.mode == "country":
                     if self.current_border is None:
                         self.current_border = {"points": [], "color": self._next_border_colour(),
                                                "closed": False}
@@ -525,10 +651,16 @@ class App:
                 self.dragging = True
                 self.drag_from = mouse
             elif event.button == 3:
-                if self.mode == "border":
+                if self.mode == "country":
                     self.finish_border()
 
         elif event.type == pygame.MOUSEBUTTONUP:
+            if event.button == 1 and self.mode == "pan" and not self.drag_moved \
+                    and view.collidepoint(mouse) and self.show_annotations:
+                wx, wy = self.camera.screen_to_world(*mouse)
+                country = self.country_at(wx, wy)
+                if country is not None:
+                    self.open_country(country)
             if event.button in (1, 2):
                 self.dragging = False
                 self.drag_from = None
@@ -595,7 +727,7 @@ class App:
         elif event.key == pygame.K_p:
             self.set_mode("pan")
         elif event.key == pygame.K_b:
-            self.set_mode("border")
+            self.set_mode("country")
         elif event.key == pygame.K_l:
             self.set_mode("label")
         elif pygame.K_1 <= event.key <= pygame.K_5:
@@ -614,6 +746,11 @@ class App:
                 if event.type == pygame.VIDEORESIZE:
                     self._on_resize(event.size)
                     continue
+                if self.country_panel is not None:
+                    self.country_panel.handle(event, mouse)
+                    if self.country_panel.closed:
+                        self.country_panel = None
+                    continue
                 if event.type == pygame.KEYDOWN and not self.sidebar.active_textbox():
                     self._handle_key(event)
                     if self.pending_label is not None:
@@ -626,7 +763,7 @@ class App:
                     self._handle_map_event(event, mouse)
 
             keys = pygame.key.get_pressed()
-            if not self._typing():
+            if not self._typing() and self.country_panel is None:
                 speed = 12
                 dx = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * speed
                 dy = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * speed

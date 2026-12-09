@@ -33,8 +33,9 @@ FLAT_SHADE = float(np.sin(np.radians(SUN_ALTITUDE)))   # hillshade of level grou
 # grid was too coarse to hold, keyed to world position so it never crawls.
 DETAIL_AMPLITUDE = 0.055     # in elevation units, at full ruggedness
 DETAIL_FLOOR = 0.25          # how much detail flat ground still gets
-DETAIL_MAX_OCTAVES = 4.0
+DETAIL_MAX_OCTAVES = 6.0
 DETAIL_DIVISOR = 2           # detail grid is this much coarser than the output
+BAND_WOBBLE = 0.55           # how hard detail breaks up beach and marsh edges
 
 
 # --------------------------------------------------------------- sampling
@@ -224,6 +225,7 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
 
     octaves = detail_octaves(scale) if detail else 0.0
     added = None
+    field = None
     if octaves > 0.0:
         field = _detail_field(world, x0, y0, span_x, span_y, out_w, out_h, octaves)
         if field is not None:
@@ -237,8 +239,8 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
     filled = smooth_sample(water["filled"], ys, xs)
     ocean_w = smooth_sample(water["ocean"].astype(np.float32), ys, xs)
     river_w = smooth_sample(water["river"].astype(np.float32), ys, xs)
-    near_fresh = smooth_sample(water["near_fresh"].astype(np.float32), ys, xs) > 0.5
-    near_ocean = smooth_sample(water["near_ocean"].astype(np.float32), ys, xs) > 0.5
+    near_fresh_w = smooth_sample(water["near_fresh"].astype(np.float32), ys, xs)
+    near_ocean_w = smooth_sample(water["near_ocean"].astype(np.float32), ys, xs)
 
     # Where water is allowed to be is decided from the *simulated* surface,
     # and only then does the detailed ground decide whether it is wet. Testing
@@ -258,6 +260,21 @@ def render_region(world, x0, y0, x1, y1, out_w, out_h, layer="biomes",
     land = ~ocean & ~lake
     # Only used to place wetlands; the visible rivers are drawn as traced lines.
     river = land & ~lake & (river_w > 0.5)
+
+    # How far inland a beach or marsh reaches is measured on the cell grid, so
+    # its edge is a smooth contour. Left alone, a magnified shore ends up with
+    # a fractal waterline and a ruler-straight band behind it. Wobbling the
+    # threshold with the same detail field breaks that edge up to match.
+    if field is not None:
+        # Driven by the raw detail field, not by the elevation it contributes:
+        # that is scaled down by ruggedness, which is near zero on exactly the
+        # flat shelves where a straight band edge shows up worst.
+        wobble = field * BAND_WOBBLE
+        near_fresh = near_fresh_w > (0.5 + wobble)
+        near_ocean = near_ocean_w > (0.5 + wobble)
+    else:
+        near_fresh = near_fresh_w > 0.5
+        near_ocean = near_ocean_w > 0.5
 
     biome = B.classify_fields(elev, temp, rain, land, lake, ocean, river, sea,
                               near_fresh=near_fresh, near_ocean=near_ocean)

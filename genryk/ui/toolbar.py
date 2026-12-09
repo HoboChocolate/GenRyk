@@ -39,7 +39,7 @@ class Toolbar:
                 Button("New seed", app.randomise_seed),
             ]},
             {"name": "tools", "priority": 0, "items": [
-                SegmentedControl("Tool", ["pan", "border", "label"],
+                SegmentedControl("Tool", ["pan", "country", "label"],
                                  lambda: app.mode, app.set_mode,
                                  labeller=lambda v: v.title()),
             ]},

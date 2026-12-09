@@ -5,7 +5,7 @@ import pygame
 
 class Camera:
     MIN_ZOOM = 0.4
-    MAX_ZOOM = 24.0
+    MAX_ZOOM = 128.0
 
     def __init__(self, view, world_w, world_h, on_change=None):
         self.view = pygame.Rect(view)

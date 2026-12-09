@@ -36,14 +36,16 @@ shortcut too, so nothing becomes unreachable.
 | `G` | New random seed |
 | `R` | Regenerate with the current settings |
 | `1`–`5` | Switch layer (biomes, elevation, temperature, rainfall, relief) |
-| `P` / `B` / `L` | Pan, Border or Label tool |
+| `P` / `B` / `L` | Pan, Country or Label tool |
 | `H` | Help overlay |
 | `Ctrl+S` / `Ctrl+O` | Save / load a map |
 | `Ctrl+E` | Export a PNG |
 
-**Border tool** — click to drop points, `Enter` or right-click to finish,
-`Backspace` to remove the last point, `Esc` to abandon the line. Each border
-gets its own colour.
+**Country tool** — click round a region to drop points, `Enter` or right-click
+to close it. Three points or more becomes a country and opens its panel; two
+points stays a plain line. `Backspace` removes the last point, `Esc` abandons
+the outline. Each country gets its own colour. Click a country with the Pan
+tool to open it again.
 
 **Label tool** — click where you want the name, type it, `Enter` to place.
 
@@ -77,6 +79,26 @@ looking like separate noise fields stacked up:
 6. **Biomes** — classified from temperature, rainfall and altitude, with local
    overrides for beaches, wetlands, alpine rock and snow.
 
+## Countries
+
+Closing a border makes a country, and the panel that opens reports what is
+actually inside it rather than asking you to say. The polygon is filled in on
+the cell grid by even-odd ray casting, and everything else is counted from
+that: the biome mix, the size as a share of the continent's land, how much of
+it is coast, how many separate lakes it holds, how many rivers reach the sea
+inside it, whether it owns the highest ground on the continent.
+
+The facts underneath are picked, not listed — each candidate carries a weight
+for how distinctive it is, and the three strongest win. "Landlocked. No coast
+at all." beats "A small country." A name and free-text notes are the only
+things you supply, and the only things saved; everything else is re-measured
+whenever the world changes, so the same border over a new seed reports the new
+ground honestly.
+
+The name is drawn at the point inside the country furthest from its edge,
+rather than at its centroid. A centroid is cheaper but lands outside any
+country curved round a bay, which would leave its name floating in the sea.
+
 ## How it gets drawn
 
 The simulation runs on a grid of cells, but the map is not drawn by enlarging
@@ -105,7 +127,9 @@ gets the same detail every time it is drawn, at any zoom, and nothing crawls
 as you pan. An octave is added per doubling of zoom and faded in fractionally
 so no new band ever pops into existence, and the amplitude follows a
 ruggedness field measured when the world was built: mountains break up, plains
-and the sea floor stay smooth. Because this detail is added before the biomes
+and the sea floor stay smooth. The same field also wobbles the thresholds for
+beach and marsh, which are otherwise measured on the cell grid and would leave
+a ruler-straight band sitting behind a fractal waterline. Because this detail is added before the biomes
 are classified, snow lines and coastlines are redrawn around it, which is what
 gives a magnified coast its coves and islets. Turn it off with the Fine detail
 overlay toggle.
@@ -124,6 +148,7 @@ pixels.
 main.py                     entry point
 genryk/
   config.py                 GenParams - every knob, serialisable
+  countries.py              polygon fill, label placement, facts
   generation/
     noise.py                grid fBm for generation, hashed noise for the
                             renderer's sub-cell detail
@@ -141,6 +166,7 @@ genryk/
     mapview.py              the three cached pictures, and river drawing
     toolbar.py              the action bar across the top
     sidebar.py              the settings panel
+    country_panel.py        the country details panel
     app.py                  window, main loop, tools, file I/O
 tests/test_generation.py    sanity checks - python3 tests/test_generation.py
 ```

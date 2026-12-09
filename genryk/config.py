@@ -56,7 +56,8 @@ class GenParams:
 
 @dataclass
 class Annotations:
-    """User-drawn overlay: political borders and place labels."""
+    """User-drawn overlay: countries, plain borders and place labels."""
 
     borders: list = field(default_factory=list)  # list of {points:[(x,y)], color:(r,g,b), closed:bool}
     labels: list = field(default_factory=list)   # list of {pos:(x,y), text:str, size:int}
+    countries: list = field(default_factory=list)  # list of countries.Country
