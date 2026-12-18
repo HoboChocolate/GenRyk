@@ -189,3 +189,7 @@ Rough order of what would add the most:
 - **Save as a world file** the future game can load: biome grid, rivers,
   borders and names together.
 - **Plate tectonics** for mountain placement, if the belts ever feel too random.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
