@@ -21,6 +21,25 @@ MIN_CELLS = 4
 
 
 @dataclass
+class Capital:
+    """A country's capital city: a point on the map with a name on it."""
+
+    pos: tuple                        # cell coordinates
+    name: str = ""
+    notes: str = ""
+    site: dict = field(default_factory=dict)   # re-measured, never saved
+
+    def to_dict(self):
+        return {"pos": [float(self.pos[0]), float(self.pos[1])],
+                "name": self.name, "notes": self.notes}
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(pos=tuple(data.get("pos", (0, 0))),
+                   name=data.get("name", ""), notes=data.get("notes", ""))
+
+
+@dataclass
 class Country:
     """A named region drawn on the map."""
 
@@ -30,22 +49,28 @@ class Country:
     notes: str = ""
     stats: dict = field(default_factory=dict)
     label_at: tuple = None            # cell coords where the name is drawn
+    capital: object = None            # a Capital, or None
 
     def to_dict(self):
-        return {
+        data = {
             "points": [[float(x), float(y)] for x, y in self.points],
             "color": list(self.colour),
             "name": self.name,
             "notes": self.notes,
         }
+        if self.capital is not None:
+            data["capital"] = self.capital.to_dict()
+        return data
 
     @classmethod
     def from_dict(cls, data):
+        cap = data.get("capital")
         return cls(
             points=[tuple(p) for p in data.get("points", [])],
             colour=tuple(data.get("color", (214, 78, 72))),
             name=data.get("name", ""),
             notes=data.get("notes", ""),
+            capital=Capital.from_dict(cap) if cap else None,
         )
 
 
@@ -167,7 +192,12 @@ def _neighbour_any(mask):
 
 
 def measure(country, world):
-    """Everything the panel shows. Returns a dict; also sets country.label_at."""
+    """Measure a country against the world.
+
+    Stores the result on the country as well as returning it, along with where
+    its name should sit, so a caller cannot end up holding a country whose
+    statistics were calculated but never attached to it.
+    """
     shape = world.elevation.shape
     inside = polygon_mask(country.points, shape)
     water = world.water
@@ -186,6 +216,7 @@ def measure(country, world):
     if not stats["valid"]:
         stats["facts"] = ["Too small to say much about."]
         stats["biomes"] = []
+        country.stats = stats
         return stats
 
     continent = int(land.sum())
@@ -223,6 +254,7 @@ def measure(country, world):
     stats["has_summit"] = bool(own_land[highest])
 
     stats["facts"] = _facts(stats, world, own_land)
+    country.stats = stats
     return stats
 
 
@@ -295,3 +327,78 @@ def describe_size(stats):
     else:
         size = f"{share:.2f}%"
     return f"{size} of the continent  ·  {stats['cells']:,} cells"
+
+
+# ------------------------------------------------------------- city sites
+def _within(mask, x, y, radius):
+    """Is anything in the mask within ``radius`` cells of (x, y)?"""
+    h, w = mask.shape
+    x0, x1 = max(0, x - radius), min(w, x + radius + 1)
+    y0, y1 = max(0, y - radius), min(h, y + radius + 1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    return bool(mask[y0:y1, x0:x1].any())
+
+
+def measure_site(capital, world):
+    """What the ground is like where a city has been put.
+
+    Same idea as a country's facts: read the site off the simulation rather
+    than ask for it. A city on a river mouth should know that about itself.
+    """
+    h, w = world.elevation.shape
+    x = int(np.clip(int(capital.pos[0]), 0, w - 1))
+    y = int(np.clip(int(capital.pos[1]), 0, h - 1))
+    water = world.water
+    sea = float(world.params.sea_level)
+
+    elev = float(world.elevation[y, x])
+    alt = max(0.0, (elev - sea) / max(1.0 - sea, 1e-3))
+    site = {
+        "biome": B.NAMES.get(int(world.biomes[y, x]), "?"),
+        "alt": alt,
+        "temp": float(world.temperature[y, x]),
+        "rain": float(world.rainfall[y, x]),
+        "on_land": bool(water["land"][y, x]),
+        "on_river": _within(water["river"], x, y, 1),
+        "on_coast": _within(water["ocean"], x, y, 2),
+        "by_lake": _within(water["lake"], x, y, 2),
+    }
+
+    facts = []
+    if not site["on_land"]:
+        # Nothing else is worth saying about a city in the water, and most of
+        # the tests below would cheerfully call it a port.
+        site["facts"] = ["Out at sea. Bold choice, but choose again."]
+        capital.site = site
+        return site
+
+    if site["on_river"] and site["on_coast"]:
+        facts.append("A river mouth — the best address on any coast.")
+    elif site["on_river"]:
+        facts.append("Built on a river.")
+    elif site["on_coast"]:
+        facts.append("A port, right on the sea.")
+    if site["by_lake"]:
+        facts.append("Sits on a lake shore.")
+    if site["alt"] > 0.72:
+        facts.append("High in the mountains. Hard to reach, hard to attack.")
+    elif site["alt"] < 0.08 and site["on_land"]:
+        facts.append("Low-lying, barely above the waterline.")
+    if not site["on_river"] and not site["on_coast"] and not site["by_lake"]:
+        facts.append("No water nearby — someone will have to dig wells.")
+    if site["temp"] < 0.22:
+        facts.append("Bitterly cold most of the year.")
+    elif site["temp"] > 0.78 and site["rain"] < 0.3:
+        facts.append("Hot and dry. Shade will be worth money.")
+
+    site["facts"] = facts or ["An unremarkable but perfectly sensible spot."]
+    capital.site = site
+    return site
+
+
+def describe_site(site):
+    """One line under the capital's name."""
+    if not site:
+        return "—"
+    return f"{site['biome']}  ·  altitude {site['alt'] * 100:.0f}%"

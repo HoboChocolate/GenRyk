@@ -10,12 +10,13 @@ import pygame
 
 from .. import config
 from ..config import Annotations, GenParams
-from ..countries import Country
+from ..countries import Capital, Country
 from ..generation.world import generate
 from ..render import palette as P
 from ..render import renderer
 from . import toolbar as tb
 from .camera import Camera
+from .capital_panel import CapitalPanel
 from .country_panel import CountryPanel
 from .mapview import MapView, draw_rivers
 from .sidebar import Sidebar
@@ -32,9 +33,13 @@ HELP_LINES = [
     ("G", "regenerate with a new seed"),
     ("R", "regenerate with the current settings"),
     ("1 - 5", "switch layer"),
-    ("P / B / L", "pan, country or label tool"),
+    ("P / B / E / C / L", "pan, country, edit, capital or label tool"),
     ("Country tool", "click round a region, Enter to close it, Backspace undoes a point"),
-    ("Click a country", "open it again to rename or read its facts"),
+    ("Click a country", "with Pan, to rename it or read its facts"),
+    ("Edit tool", "click a country, then drag a corner. Hollow handles add one"),
+    ("", "right-click a corner removes it; drag the middle to move the country"),
+    ("Delete", "remove the selected country (Ctrl+Z puts it back)"),
+    ("Capital tool", "click inside a country to place and name its capital"),
     ("Label tool", "click, type the name, Enter to place"),
     ("Ctrl+S / Ctrl+O", "save or load a map"),
     ("Ctrl+E", "export a PNG"),
@@ -79,6 +84,10 @@ class App:
         self.current_border = None
         self.pending_label = None
         self.country_panel = None
+        self.selected = None          # country being reshaped in Edit mode
+        self.drag_vertex = None       # (country, index) while a corner is held
+        self.drag_body = None         # (country, last world point) while moving
+        self.capital_target = None    # country awaiting a capital click
         self._wash = None
         self._wash_dirty = None
         self.history = []
@@ -236,14 +245,14 @@ class App:
             country = Country(points=list(points),
                               colour=self.current_border["color"])
             self.annotations.countries.append(country)
-            self.history.append("country")
+            self.history.append(("country", country))
             self.current_border = None
             self.open_country(country, is_new=True)
             return
         if len(points) == 2:
             self.current_border["closed"] = False
             self.annotations.borders.append(self.current_border)
-            self.history.append("border")
+            self.history.append(("border", self.current_border))
             self.notify("Line placed")
         self.current_border = None
 
@@ -266,19 +275,147 @@ class App:
         """
         if self.world is None:
             return
-        from ..countries import measure
+        from ..countries import measure, measure_site
         for country in self.annotations.countries:
             try:
-                country.stats = measure(country, self.world)
+                measure(country, self.world)
+                if country.capital is not None:
+                    measure_site(country.capital, self.world)
             except Exception:
                 country.stats = {}
 
     def remove_country(self, country):
-        if country in self.annotations.countries:
-            self.annotations.countries.remove(country)
-            if "country" in self.history:
-                self.history.remove("country")
-            self.notify("Country removed")
+        if country not in self.annotations.countries:
+            return
+        index = self.annotations.countries.index(country)
+        self.annotations.countries.remove(country)
+        self.history = [h for h in self.history
+                        if not (h[0] == "country" and h[1] is country)]
+        self.history.append(("del_country", (country, index)))
+        if self.selected is country:
+            self.selected = None
+        self.notify(f"{country.name or 'Country'} removed - Ctrl+Z puts it back")
+
+    # --------------------------------------------------------------- capitals
+    def begin_capital(self, country):
+        """Open an existing capital, or wait for a click to place a new one."""
+        if country.capital is not None:
+            self.open_capital(country)
+            return
+        self.capital_target = country
+        self.set_mode("capital")
+        self.capital_target = country
+        self.notify(f"Click inside {country.name or 'the country'} to place its capital")
+
+    def open_capital(self, country, is_new=False):
+        if self.world is None or country.capital is None:
+            return
+        self.country_panel = CapitalPanel(self, country, country.capital,
+                                          self.world, is_new=is_new)
+
+    def commit_capital(self, country):
+        from ..countries import measure_site
+        if country.capital is not None:
+            measure_site(country.capital, self.world)
+        self.notify(f"{country.capital.name or 'Capital'} saved")
+
+    def remove_capital(self, country, quiet=False):
+        if country.capital is None:
+            return
+        self.history.append(("del_capital", (country, country.capital)))
+        country.capital = None
+        if not quiet:
+            self.notify("Capital removed - Ctrl+Z puts it back")
+
+    def place_capital_at(self, wx, wy):
+        """Put a capital where the user clicked, in whichever country that is."""
+        country = self.country_at(wx, wy)
+        if country is None:
+            self.notify("Capitals go inside a country - draw one first")
+            return
+        if country.capital is not None:
+            self.history.append(("del_capital", (country, country.capital)))
+        country.capital = Capital(pos=(wx, wy))
+        self.capital_target = None
+        self.open_capital(country, is_new=True)
+
+    # ------------------------------------------------------------ reshaping
+    VERTEX_R = 9
+    EDGE_R = 7
+
+    def _vertex_at(self, mouse):
+        """A corner handle of the selected country under the pointer.
+
+        Only the selected country's corners are grabbable. Letting any
+        country's corner be seized would make it far too easy to drag a
+        neighbour's border while reaching for your own.
+        """
+        c = self.selected
+        if c is None:
+            return None
+        for i, point in enumerate(c.points):
+            sx, sy = self.camera.world_to_screen(*point)
+            if (sx - mouse[0]) ** 2 + (sy - mouse[1]) ** 2 <= self.VERTEX_R ** 2:
+                return (c, i)
+        return None
+
+    def _edge_at(self, mouse):
+        """A midpoint handle, which adds a new corner when dragged."""
+        c = self.selected
+        if c is None or len(c.points) < 2:
+            return None
+        n = len(c.points)
+        for i in range(n):
+            ax, ay = c.points[i]
+            bx, by = c.points[(i + 1) % n]
+            sx, sy = self.camera.world_to_screen((ax + bx) / 2, (ay + by) / 2)
+            if (sx - mouse[0]) ** 2 + (sy - mouse[1]) ** 2 <= self.EDGE_R ** 2:
+                return (c, i)
+        return None
+
+    def _edit_press(self, mouse, wx, wy):
+        hit = self._vertex_at(mouse)
+        if hit is not None:
+            self.selected, self.drag_vertex = hit[0], hit
+            return
+        hit = self._edge_at(mouse)
+        if hit is not None:
+            country, index = hit
+            ax, ay = country.points[index]
+            bx, by = country.points[(index + 1) % len(country.points)]
+            country.points.insert(index + 1, ((ax + bx) / 2, (ay + by) / 2))
+            self.selected = country
+            self.drag_vertex = (country, index + 1)
+            return
+        country = self.country_at(wx, wy)
+        if country is None:
+            self.selected = None
+        elif country is self.selected:
+            self.drag_body = (country, (wx, wy))      # second click: move it
+        else:
+            self.selected = country
+
+    def _edit_right_click(self, mouse):
+        hit = self._vertex_at(mouse)
+        if hit is None:
+            return
+        country, index = hit
+        if len(country.points) <= 3:
+            self.notify("A country needs at least three corners")
+            return
+        country.points.pop(index)
+        self._remeasure(country)
+        self.notify("Corner removed")
+
+    def _remeasure(self, country):
+        from ..countries import measure, measure_site
+        measure(country, self.world)
+        if country.capital is not None:
+            measure_site(country.capital, self.world)
+
+    def delete_selected(self):
+        if self.selected is not None:
+            self.remove_country(self.selected)
 
     def country_at(self, wx, wy):
         """The last country drawn whose outline contains this point."""
@@ -306,7 +443,7 @@ class App:
                 "text": self.pending_label["text"].strip(),
                 "size": 24,
             })
-            self.history.append("label")
+            self.history.append(("label", self.annotations.labels[-1]))
             self.notify("Label placed")
         self.pending_label = None
 
@@ -317,13 +454,24 @@ class App:
         if not self.history:
             self.notify("Nothing to undo")
             return
-        kind = self.history.pop()
-        if kind == "border" and self.annotations.borders:
-            self.annotations.borders.pop()
-        elif kind == "label" and self.annotations.labels:
-            self.annotations.labels.pop()
-        elif kind == "country" and self.annotations.countries:
-            self.annotations.countries.pop()
+        kind, payload = self.history.pop()
+        if kind == "border" and payload in self.annotations.borders:
+            self.annotations.borders.remove(payload)
+        elif kind == "label" and payload in self.annotations.labels:
+            self.annotations.labels.remove(payload)
+        elif kind == "country" and payload in self.annotations.countries:
+            self.annotations.countries.remove(payload)
+            if self.selected is payload:
+                self.selected = None
+        elif kind == "del_country":
+            country, index = payload
+            self.annotations.countries.insert(
+                min(index, len(self.annotations.countries)), country)
+            self.refresh_countries()
+        elif kind == "del_capital":
+            country, capital = payload
+            country.capital = capital
+            self.refresh_countries()
         self.notify("Undone")
 
     def clear_annotations(self):
@@ -332,6 +480,10 @@ class App:
         self.current_border = None
         self.pending_label = None
         self.country_panel = None
+        self.selected = None          # country being reshaped in Edit mode
+        self.drag_vertex = None       # (country, index) while a corner is held
+        self.drag_body = None         # (country, last world point) while moving
+        self.capital_target = None    # country awaiting a capital click
         self.notify("Annotations cleared")
 
     # -------------------------------------------------------------- file I/O
@@ -374,9 +526,9 @@ class App:
             labels=[{**l, "pos": tuple(l["pos"])} for l in payload.get("labels", [])],
             countries=[Country.from_dict(c) for c in payload.get("countries", [])],
         )
-        self.history = (["border"] * len(self.annotations.borders)
-                        + ["label"] * len(self.annotations.labels)
-                        + ["country"] * len(self.annotations.countries))
+        self.history = ([("border", b) for b in self.annotations.borders]
+                        + [("label", l) for l in self.annotations.labels]
+                        + [("country", c) for c in self.annotations.countries])
         self.sidebar = Sidebar(self, self._sidebar_rect())
         self._relayout()
         self.regenerate(refit=True)
@@ -499,6 +651,18 @@ class App:
                 pygame.draw.lines(target, country.colour, True, pts,
                                   max(2, int(scale * 0.3)))
 
+        # Capital cities. Drawn on both paths so they reach the PNG export too.
+        cap_r = int(min(max(scale * 0.9, 5), 16))
+        for country in self.annotations.countries:
+            cap = country.capital
+            if cap is None:
+                continue
+            cx, cy = to_px(cap.pos)
+            pygame.draw.circle(target, (16, 16, 20), (cx, cy), cap_r + 2)
+            pygame.draw.circle(target, country.colour, (cx, cy), cap_r)
+            pygame.draw.circle(target, (255, 255, 255), (cx, cy),
+                               max(2, cap_r // 3))
+
         borders = list(self.annotations.borders)
         if self.current_border:
             borders.append(self.current_border)
@@ -530,8 +694,33 @@ class App:
                 continue
             stamp(country.name.upper(), to_px(country.label_at), country_font)
 
+        for country in self.annotations.countries:
+            cap = country.capital
+            if cap is None or not cap.name:
+                continue
+            cx, cy = to_px(cap.pos)
+            img = font.render(cap.name, True, (255, 255, 255))
+            stamp(cap.name, (cx + cap_r + 6 + img.get_width() // 2, cy), font)
+
         for label in self.annotations.labels:
             stamp(label["text"], to_px(label["pos"]), font)
+
+        if self.selected is not None and self.mode == "edit" and not world_space:
+            c = self.selected
+            pts = [to_px(p) for p in c.points]
+            if len(pts) >= 2:
+                pygame.draw.lines(target, (255, 255, 255), True, pts, 1)
+            n = len(c.points)
+            for i in range(n):
+                ax, ay = c.points[i]
+                bx, by = c.points[(i + 1) % n]
+                mx, my = to_px(((ax + bx) / 2, (ay + by) / 2))
+                # Hollow: these are the ones that make a new corner.
+                pygame.draw.circle(target, (255, 255, 255), (mx, my),
+                                   self.EDGE_R - 2, 1)
+            for pt in pts:
+                pygame.draw.circle(target, (18, 18, 22), pt, self.VERTEX_R - 1)
+                pygame.draw.circle(target, c.colour, pt, self.VERTEX_R - 3)
 
         if self.pending_label and not world_space:
             pos = to_px(self.pending_label["pos"])
@@ -574,6 +763,8 @@ class App:
         hint = {
             "pan": "Drag to move, wheel to zoom",
             "country": "Click round a region, Enter to close it into a country",
+            "edit": "Click a country, drag its corners. Right-click one to remove it",
+            "capital": "Click inside a country to place its capital",
             "label": "Click the map, type a name, Enter to place",
         }[self.mode]
         draw_text(self.screen, self.fonts.small, hint, (right, bar.y + 5),
@@ -647,6 +838,10 @@ class App:
                 elif self.mode == "label":
                     self.commit_label()
                     self.pending_label = {"pos": (wx, wy), "text": ""}
+                elif self.mode == "edit":
+                    self._edit_press(mouse, wx, wy)
+                elif self.mode == "capital":
+                    self.place_capital_at(wx, wy)
                 else:
                     self.dragging = True
                     self.drag_from = mouse
@@ -657,8 +852,15 @@ class App:
             elif event.button == 3:
                 if self.mode == "country":
                     self.finish_border()
+                elif self.mode == "edit":
+                    self._edit_right_click(mouse)
 
         elif event.type == pygame.MOUSEBUTTONUP:
+            if event.button == 1 and (self.drag_vertex or self.drag_body):
+                country = (self.drag_vertex or self.drag_body)[0]
+                self.drag_vertex = None
+                self.drag_body = None
+                self._remeasure(country)
             if event.button == 1 and self.mode == "pan" and not self.drag_moved \
                     and view.collidepoint(mouse) and self.show_annotations:
                 wx, wy = self.camera.screen_to_world(*mouse)
@@ -668,6 +870,20 @@ class App:
             if event.button in (1, 2):
                 self.dragging = False
                 self.drag_from = None
+
+        elif event.type == pygame.MOUSEMOTION and self.drag_vertex is not None:
+            country, index = self.drag_vertex
+            country.points[index] = self.camera.screen_to_world(*mouse)
+
+        elif event.type == pygame.MOUSEMOTION and self.drag_body is not None:
+            country, (lx, ly) = self.drag_body
+            wx, wy = self.camera.screen_to_world(*mouse)
+            dx, dy = wx - lx, wy - ly
+            country.points = [(x + dx, y + dy) for x, y in country.points]
+            if country.capital is not None:
+                cx, cy = country.capital.pos
+                country.capital.pos = (cx + dx, cy + dy)
+            self.drag_body = (country, (wx, wy))
 
         elif event.type == pygame.MOUSEMOTION and self.dragging and self.drag_from:
             dx = mouse[0] - self.drag_from[0]
@@ -732,6 +948,12 @@ class App:
             self.set_mode("pan")
         elif event.key == pygame.K_b:
             self.set_mode("country")
+        elif event.key == pygame.K_e:
+            self.set_mode("edit")
+        elif event.key == pygame.K_c:
+            self.set_mode("capital")
+        elif event.key == pygame.K_DELETE:
+            self.delete_selected()
         elif event.key == pygame.K_l:
             self.set_mode("label")
         elif pygame.K_1 <= event.key <= pygame.K_5:

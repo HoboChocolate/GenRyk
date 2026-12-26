@@ -36,7 +36,8 @@ shortcut too, so nothing becomes unreachable.
 | `G` | New random seed |
 | `R` | Regenerate with the current settings |
 | `1`–`5` | Switch layer (biomes, elevation, temperature, rainfall, relief) |
-| `P` / `B` / `L` | Pan, Country or Label tool |
+| `P` / `B` / `E` / `C` / `L` | Pan, Country, Edit, Capital or Label tool |
+| `Delete` | Remove the country selected in the Edit tool |
 | `H` | Help overlay |
 | `Ctrl+S` / `Ctrl+O` | Save / load a map |
 | `Ctrl+E` | Export a PNG |
@@ -46,6 +47,16 @@ to close it. Three points or more becomes a country and opens its panel; two
 points stays a plain line. `Backspace` removes the last point, `Esc` abandons
 the outline. Each country gets its own colour. Click a country with the Pan
 tool to open it again.
+
+**Edit tool** — click a country to select it. Solid handles are its corners:
+drag one to move it, right-click one to remove it. The hollow handles sit
+between corners and make a new corner when you drag them. Click a selected
+country again and drag to move the whole thing, capital and all. `Delete`
+removes the country, and `Ctrl+Z` puts it back.
+
+**Capital tool** — click inside a country to place its capital, then name it.
+The Capital button in a country's panel does the same thing. A country has one
+capital; placing another moves it.
 
 **Label tool** — click where you want the name, type it, `Enter` to place.
 
@@ -98,6 +109,19 @@ ground honestly.
 The name is drawn at the point inside the country furthest from its edge,
 rather than at its centroid. A centroid is cheaper but lands outside any
 country curved round a bay, which would leave its name floating in the sea.
+
+A country can have a **capital**, and its panel reports the site the same way
+and for the same reason: whether the city sits on a river, at a river mouth,
+on the coast, by a lake, high in the mountains or miles from any water is
+something the map already knows. Nothing about the site is saved either - only
+the name and the notes - so moving a country moves its capital with it and the
+site is read again from wherever it lands.
+
+Borders are editable after the fact. Corners can be dragged, added and
+removed, and the whole shape can be moved; the country is re-measured when the
+drag ends rather than during it, so dragging a corner across a continent stays
+smooth. Deleting a country is undoable - the undo history holds the country
+itself and where it sat in the list, not just a note that one existed.
 
 ## How it gets drawn
 
@@ -166,7 +190,9 @@ genryk/
     mapview.py              the three cached pictures, and river drawing
     toolbar.py              the action bar across the top
     sidebar.py              the settings panel
+    panel.py                shared modal-panel furniture
     country_panel.py        the country details panel
+    capital_panel.py        the capital city panel
     app.py                  window, main loop, tools, file I/O
 tests/test_generation.py    sanity checks - python3 tests/test_generation.py
 ```
