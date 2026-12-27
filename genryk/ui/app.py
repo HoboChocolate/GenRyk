@@ -1,8 +1,10 @@
 """Application shell: window, main loop, tools and file I/O."""
 
 import json
+import math
 import os
 import random
+import threading
 import time
 
 import numpy as np
@@ -14,10 +16,12 @@ from ..countries import Capital, Country
 from ..generation.world import generate
 from ..render import palette as P
 from ..render import renderer
+from .. import units
 from . import toolbar as tb
 from .camera import Camera
 from .capital_panel import CapitalPanel
 from .country_panel import CountryPanel
+from .ground_panel import GroundPanel
 from .mapview import MapView, draw_rivers
 from .sidebar import Sidebar
 from .toolbar import Toolbar
@@ -28,6 +32,14 @@ ICON = os.path.join(ROOT, "assets", "icons", "genryk-64.png")
 
 STATUS_H = 26
 
+# --- ground view ------------------------------------------------------------
+# The panorama is rendered once at this size and then cropped for every frame of
+# looking around, so it wants to be generous without being a minute's work on a
+# machine with two cores and no GPU.
+PANO_W = 1440
+PANO_H = 720
+EYE_HEIGHT_M = 1.7
+
 HELP_LINES = [
     ("Drag / arrow keys", "pan the map"),
     ("Mouse wheel", "zoom at the cursor"),
@@ -36,7 +48,7 @@ HELP_LINES = [
     ("G", "regenerate with a new seed"),
     ("R", "regenerate with the current settings"),
     ("1 - 5", "switch layer"),
-    ("P / B / E / C / L", "pan, country, edit, capital or label tool"),
+    ("P / B / E / C / L / V", "pan, country, edit, capital, label or ground tool"),
     ("Country tool", "click round a region, Enter to close it, Backspace undoes a point"),
     ("Click a country", "with Pan, to rename it or read its facts"),
     ("Edit tool", "click a country, then drag a corner. Hollow handles add one"),
@@ -44,13 +56,23 @@ HELP_LINES = [
     ("Delete", "remove the selected country (Ctrl+Z puts it back)"),
     ("Capital tool", "click inside a country to place and name its capital"),
     ("Label tool", "click, type the name, Enter to place"),
+    ("Ground tool", "click dry land to render the 360 view from eye height there"),
+    ("", "then drag to look round, wheel to zoom, Esc to close"),
     ("Ctrl+S / Ctrl+O", "save or load a map"),
     ("Ctrl+E", "export a PNG"),
     ("H", "show or hide this help"),
 ]
 
 
+class _GroundCancelled(Exception):
+    """Raised inside a ground worker to unwind a march that is no longer wanted."""
+
+
 class App:
+    # The tools, in toolbar order. The toolbar reads this, so the picker and the
+    # keyboard shortcuts below can never fall out of step.
+    MODES = ("pan", "country", "edit", "capital", "label", "ground")
+
     def __init__(self, params=None):
         pygame.display.init()
         pygame.font.init()
@@ -92,6 +114,11 @@ class App:
         self.drag_vertex = None       # (country, index) while a corner is held
         self.drag_body = None         # (country, last world point) while moving
         self.capital_target = None    # country awaiting a capital click
+        self.ground_panel = None      # the 360 view, while it is open
+        self.ground_point = None       # (wx, wy) the view is being taken from
+        self._ground_job = None        # the render in flight, if any
+        self._ground_threads = []      # cancelled workers still winding down
+        self._world_token = 0          # bumped per world, to spot stale results
         self._wash = None
         self._wash_dirty = None
         self.history = []
@@ -220,11 +247,21 @@ class App:
             self.current_border = None
         if value != "label":
             self.pending_label = None
+        if value != "ground":
+            self.ground_point = None
 
     def invalidate_surface(self):
         self.view.invalidate()
 
     def regenerate(self, refit=False):
+        # A render in flight belongs to the world being replaced, so stop it and
+        # move the token on; anything that lands late is dropped.
+        self._world_token += 1
+        self.ground_point = None
+        if self.ground_panel is not None:
+            self.close_ground_panel()
+        else:
+            self.cancel_ground_render()
         self._draw_busy("Generating world...")
         start = time.perf_counter()
         self.world = generate(self.params)
@@ -240,10 +277,17 @@ class App:
         self.refresh_countries()
 
         stats = self.world.stats
+        # Everything the status bar says is in real units. The grid size is the
+        # generator's business, not the reader's.
+        params = self.world.params
+        span_w = units.format_distance(units.cells_to_km(self.world.width, params))
+        span_h = units.format_distance(units.cells_to_km(self.world.height, params))
+        rivers = units.format_distance(
+            units.cells_to_km(stats["river_cells"], params))
         self.status = (
-            f"seed {self.params.seed}  |  {self.world.width}x{self.world.height}"
+            f"seed {self.params.seed}  |  {span_w} x {span_h}"
             f"  |  land {stats['land_fraction'] * 100:.0f}%"
-            f"  |  {stats['river_cells']} river cells"
+            f"  |  {rivers} of rivers"
             f"  |  generated in {elapsed:.2f}s"
         )
 
@@ -355,6 +399,212 @@ class App:
         country.capital = Capital(pos=(wx, wy))
         self.capital_target = None
         self.open_capital(country, is_new=True)
+
+
+    # ------------------------------------------------------------ ground view
+    # Clicking the map with the Ground tool renders a 360 degree panorama from
+    # eye height at that cell. The march is far too slow to block the main loop,
+    # so it runs on a worker thread:
+    #
+    #   * the worker only ever touches numpy arrays and the world's own arrays,
+    #     which it never writes to, and it never calls into pygame;
+    #   * progress comes back through a one-slot list, read once a frame;
+    #   * cancelling sets an Event the progress callback checks, so the march
+    #     stops where it is rather than running to the end and being thrown
+    #     away. Workers are daemons, so quitting never waits for one;
+    #   * every job carries the token of the world it was started for, and a
+    #     result whose token has moved on is dropped. That is what stops a slow
+    #     render painting the old continent over a new one.
+
+    def ground_image_path(self, cell):
+        """Where a saved panorama goes, beside the maps and the exports."""
+        x, y = int(cell[0]), int(cell[1])
+        return os.path.join(
+            self._project_dir("exports"),
+            f"genryk_{self.params.seed}_ground_{x}_{y}.png")
+
+    def start_ground_view(self, wx, wy):
+        """Pick a cell and start rendering the view from it."""
+        if self.world is None:
+            return
+        cx, cy = int(wx), int(wy)
+        if not (0 <= cx < self.world.width and 0 <= cy < self.world.height):
+            self.notify("That is past the edge of the world")
+            return
+
+        # A second click replaces the first: stop the old march before starting
+        # a new one, or two of them fight over two cores.
+        self.cancel_ground_render()
+        self.country_panel = None
+        self.ground_point = (cx + 0.5, cy + 0.5)
+
+        panel = GroundPanel(self, self._ground_info(cx, cy))
+        self.ground_panel = panel
+
+        if not bool(self.world.water["land"][cy, cx]):
+            panel.set_no_ground()
+            return
+
+        job = {
+            "cell": (cx, cy),
+            "token": self._world_token,
+            "world": self.world,
+            "params": self.params.copy(),
+            "cancel": threading.Event(),
+            "progress": [0.0],
+            "result": [None],
+            "error": [None],
+            "panel": panel,
+            "started": time.monotonic(),
+            "thread": None,
+        }
+        thread = threading.Thread(target=self._ground_worker, args=(job,),
+                                  name="genryk-ground", daemon=True)
+        job["thread"] = thread
+        self._ground_job = job
+        thread.start()
+
+    def _ground_info(self, cx, cy):
+        """The facts the panel prints about where you are standing."""
+        from ..generation import biomes as B
+        from .. import units
+        world = self.world
+        info = {"cell": (cx, cy), "eye": f"{EYE_HEIGHT_M:.1f} m"}
+        try:
+            info["biome"] = B.NAMES.get(int(world.biomes[cy, cx]), "")
+            metres = units.altitude_m(float(world.elevation[cy, cx]), world.params)
+            info["altitude"] = units.format_height(metres)
+        except Exception:
+            pass
+        return info
+
+    def _ground_worker(self, job):
+        """Runs off the main thread. numpy only - never pygame."""
+        cancel = job["cancel"]
+
+        def progress(value=0.0, *_rest):
+            if cancel.is_set():
+                raise _GroundCancelled()
+            try:
+                job["progress"][0] = max(0.0, min(1.0, float(value)))
+            except (TypeError, ValueError):
+                pass
+
+        # Imported here rather than at the top of the module: the app has to
+        # start even if genryk.ground is missing or broken, and the tool should
+        # say so in the panel instead of taking the window down with it.
+        try:
+            from ..ground.field import GroundField
+            from ..ground.march import render_panorama
+        except Exception as exc:
+            job["error"][0] = (
+                "The ground renderer is not available.",
+                f"genryk.ground would not import - {type(exc).__name__}: {exc}")
+            return
+
+        try:
+            field = GroundField(job["world"], carver=self._water_carver(job))
+            rgb = render_panorama(field, job["cell"][0], job["cell"][1],
+                                  width=PANO_W, height=PANO_H,
+                                  eye_height_m=EYE_HEIGHT_M, progress=progress)
+            if cancel.is_set():
+                return
+            job["result"][0] = np.ascontiguousarray(rgb)
+        except _GroundCancelled:
+            return
+        except Exception as exc:
+            job["error"][0] = ("The ground render failed.",
+                               f"{type(exc).__name__}: {exc}")
+
+    @staticmethod
+    def _water_carver(job):
+        """The water model for the field, or None if it cannot be built."""
+        try:
+            from ..ground.water import WaterCarver
+        except Exception:
+            return None
+        params = job["params"]
+        try:
+            return WaterCarver(job["world"],
+                               cell_m=getattr(params, "cell_m", None),
+                               max_alt_m=getattr(params, "max_alt_m", None))
+        except TypeError:
+            try:
+                return WaterCarver(job["world"])
+            except Exception:
+                return None
+        except Exception:
+            return None
+
+    def _poll_ground(self):
+        """Once a frame: move progress along, and land a finished render."""
+        self._ground_threads = [t for t in self._ground_threads if t.is_alive()]
+        job = self._ground_job
+        if job is None:
+            return
+        panel = job["panel"]
+        if panel is not self.ground_panel:
+            self.cancel_ground_render()
+            return
+
+        panel.set_progress(job["progress"][0])
+        thread = job["thread"]
+        if thread is not None and thread.is_alive():
+            return
+
+        self._ground_job = None
+        if job["token"] != self._world_token:
+            panel.set_error("The world changed while this was rendering.",
+                            "Pick a spot on the new continent to look again.")
+            return
+        if job["error"][0] is not None:
+            panel.set_error(*job["error"][0])
+            return
+        rgb = job["result"][0]
+        if rgb is None:
+            panel.set_error("The render came back empty.",
+                            "genryk.ground returned no panorama for this cell.")
+            return
+        try:
+            # The one place the array becomes a Surface, and it is on the main
+            # thread. pygame.surfarray wants (width, height, 3).
+            surface = pygame.surfarray.make_surface(
+                np.ascontiguousarray(rgb.transpose(1, 0, 2)))
+        except Exception as exc:
+            panel.set_error("The panorama could not be shown.",
+                            f"{type(exc).__name__}: {exc}")
+            return
+        panel.set_panorama(surface)
+        self.notify("Ground view rendered in "
+                    f"{time.monotonic() - job['started']:.1f}s")
+
+    def cancel_ground_render(self):
+        """Stop the march in flight, if there is one. Returns at once."""
+        job = self._ground_job
+        self._ground_job = None
+        if job is None:
+            return
+        job["cancel"].set()
+        thread = job["thread"]
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.05)
+            if thread.is_alive():
+                # Still inside a march between progress calls. It will stop at
+                # the next one; keep hold of it so it can be waited on at exit
+                # rather than left dangling.
+                self._ground_threads.append(thread)
+
+    def close_ground_panel(self):
+        # The marker stays behind. Closing the panel puts the picture away, not
+        # the fact that you were standing there; the next click moves it, and
+        # putting the tool down clears it.
+        panel = self.ground_panel
+        self.ground_panel = None
+        if panel is not None:
+            panel.release_cursor()
+            if panel.state == "rendering":
+                self.notify("Ground render cancelled")
+        self.cancel_ground_render()
 
     # ------------------------------------------------------------ reshaping
     VERTEX_R = 9
@@ -598,8 +848,56 @@ class App:
         if self.show_annotations:
             self._draw_annotations(self.screen, scale=self.camera.zoom,
                                    origin=(view.x, view.y), world_space=False)
+        self._draw_viewpoint(view)
         self.screen.set_clip(None)
         pygame.draw.rect(self.screen, P.UI_LINE, view, 1)
+
+    def _draw_viewpoint(self, view):
+        """Mark where the ground view is being taken from, and which way it looks.
+
+        Screen only: a viewpoint is where you happen to be standing, not part of
+        the map, so it has no business in an exported PNG.
+        """
+        if self.ground_point is None:
+            return
+        sx, sy = self.camera.world_to_screen(*self.ground_point)
+        pos = (int(round(sx)), int(round(sy)))
+        if not view.inflate(80, 80).collidepoint(pos):
+            return
+
+        panel = self.ground_panel
+        if panel is not None and panel.state == "ready":
+            # The slice of the world the panel is looking at, laid over the map.
+            reach = 64
+            yaw = math.radians(panel.yaw)
+            half = math.radians(max(min(panel.fov(), 170.0), 10.0) / 2.0)
+            box = pygame.Rect(0, 0, reach * 2 + 4, reach * 2 + 4)
+            box.center = pos
+            wedge = pygame.Surface(box.size, pygame.SRCALPHA)
+            middle = (box.w // 2, box.h // 2)
+            points = [middle]
+            steps = 10
+            for i in range(steps + 1):
+                angle = yaw - half + (2 * half) * i / steps
+                points.append((middle[0] + math.sin(angle) * reach,
+                               middle[1] - math.cos(angle) * reach))
+            pygame.draw.polygon(wedge, (*P.UI_ACCENT, 58), points)
+            pygame.draw.lines(wedge, (*P.UI_ACCENT, 150), False, points[1:], 1)
+            self.screen.blit(wedge, box.topleft)
+
+        pulse = 3.0 * (0.5 + 0.5 * math.sin(time.time() * 3.4))
+        for radius, colour, thickness in (
+                (int(13 + pulse), (16, 18, 24), 3),
+                (int(13 + pulse), P.UI_ACCENT, 1),
+                (7, (16, 18, 24), 3),
+                (7, (255, 255, 255), 1)):
+            pygame.draw.circle(self.screen, colour, pos, radius, thickness)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            a = (pos[0] + dx * 4, pos[1] + dy * 4)
+            b = (pos[0] + dx * 11, pos[1] + dy * 11)
+            pygame.draw.line(self.screen, (16, 18, 24), a, b, 3)
+            pygame.draw.line(self.screen, (255, 255, 255), a, b, 1)
+        pygame.draw.circle(self.screen, P.UI_ACCENT, pos, 2)
 
     def _draw_grid(self, view):
         step = 10
@@ -782,6 +1080,7 @@ class App:
             "edit": "Click a country, drag its corners. Right-click one to remove it",
             "capital": "Click inside a country to place its capital",
             "label": "Click the map, type a name, Enter to place",
+            "ground": "Click dry land to stand there and look around",
         }[self.mode]
         draw_text(self.screen, self.fonts.small, hint, (right, bar.y + 5),
                   P.UI_ACCENT, right=True)
@@ -825,6 +1124,9 @@ class App:
         if self.country_panel is not None:
             self.country_panel.draw(self.screen, self.fonts, mouse,
                                     self._view_rect())
+        if self.ground_panel is not None:
+            self.ground_panel.draw(self.screen, self.fonts, mouse,
+                                   self._view_rect())
         self._draw_toast()
         if self.show_help:
             self._draw_help()
@@ -858,6 +1160,8 @@ class App:
                     self._edit_press(mouse, wx, wy)
                 elif self.mode == "capital":
                     self.place_capital_at(wx, wy)
+                elif self.mode == "ground":
+                    self.start_ground_view(wx, wy)
                 else:
                     self.dragging = True
                     self.drag_from = mouse
@@ -972,6 +1276,8 @@ class App:
             self.delete_selected()
         elif event.key == pygame.K_l:
             self.set_mode("label")
+        elif event.key == pygame.K_v:
+            self.set_mode("ground")
         elif pygame.K_1 <= event.key <= pygame.K_5:
             index = event.key - pygame.K_1
             if index < len(renderer.LAYERS):
@@ -987,6 +1293,11 @@ class App:
                     continue
                 if event.type == pygame.VIDEORESIZE:
                     self._on_resize(event.size)
+                    continue
+                if self.ground_panel is not None:
+                    self.ground_panel.handle(event, mouse)
+                    if self.ground_panel.closed:
+                        self.close_ground_panel()
                     continue
                 if self.country_panel is not None:
                     self.country_panel.handle(event, mouse)
@@ -1004,8 +1315,11 @@ class App:
                 if not self._typing() or event.type != pygame.KEYDOWN:
                     self._handle_map_event(event, mouse)
 
+            self._poll_ground()
+
             keys = pygame.key.get_pressed()
-            if not self._typing() and self.country_panel is None:
+            if not self._typing() and self.country_panel is None \
+                    and self.ground_panel is None:
                 speed = 12
                 dx = (keys[pygame.K_LEFT] - keys[pygame.K_RIGHT]) * speed
                 dy = (keys[pygame.K_UP] - keys[pygame.K_DOWN]) * speed
@@ -1015,4 +1329,10 @@ class App:
             self.draw()
             self.clock.tick(60)
 
+        # On the way out: ask any march still running to stop, and give it a
+        # moment. The threads are daemons, so a stubborn one cannot hold the
+        # app open either way.
+        self.cancel_ground_render()
+        for thread in self._ground_threads:
+            thread.join(timeout=0.2)
         pygame.quit()

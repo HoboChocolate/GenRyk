@@ -9,13 +9,18 @@ really the user's, and only those get saved.
 import pygame
 
 from .. import countries as C
+from .. import units as U
 from ..render import palette as P
 from .panel import PAD, PanelBase, ellipsise
 from .widgets import Button, draw_text
 
 ROW = 26
 BIOME_LABEL_W = 196
-MAX_BIOMES = 5
+MAX_BIOMES = 4
+
+STAT_ROW = 20          # one line of the measurements grid
+STAT_GAP = 24          # between the two columns of it
+STAT_COLS = 2
 
 
 class CountryPanel(PanelBase):
@@ -45,11 +50,49 @@ class CountryPanel(PanelBase):
     def _biomes(self):
         return self.stats.get("biomes", [])[:MAX_BIOMES]
 
+    def _measurements(self):
+        """The grid of real-world figures, as (label, value) pairs.
+
+        Read down the left column then the right, two to a row. Anything the
+        world could not answer - a border with no dry land in it - is left out
+        rather than shown as a zero that means "unmeasured".
+        """
+        s = self.stats
+        if not s.get("cells"):
+            return []
+
+        coast = s.get("coast_km")
+        extent = s.get("extent_km")
+        left = [("Land", U.format_area(s.get("land_km2")))]
+        right = []
+        if s.get("total_cells", 0) > s.get("cells", 0):
+            left.append(("With water", U.format_area(s.get("total_km2"))))
+        if coast is not None:
+            left.append(("Coastline",
+                         "none" if coast <= 0 else U.format_distance(coast)))
+        if s.get("high_m") is not None:
+            right.append(("Highest", U.format_height(s["high_m"])))
+            right.append(("Lowest", U.format_height(s["low_m"])))
+        if extent:
+            right.append(("Across", f"{U.format_distance(extent[0])}"
+                                    f"  \u00d7  {U.format_distance(extent[1])}"))
+
+        # Pair the columns up row by row, padding the shorter one.
+        rows = []
+        for i in range(max(len(left), len(right))):
+            rows.append((left[i] if i < len(left) else None,
+                         right[i] if i < len(right) else None))
+        return rows
+
     def body_height(self, fonts):
         facts = self.stats.get("facts", [])
-        return 22 + len(self._biomes()) * ROW + 12 + len(facts) * 22 + 16 + 24
+        return (len(self._measurements()) * STAT_ROW + 12
+                + 22 + len(self._biomes()) * ROW + 12
+                + len(facts) * 22 + 16 + 24)
 
     def layout_body(self, x, y, inner, fonts):
+        self._stat_y = y
+        y += len(self._measurements()) * STAT_ROW + 12
         self._biome_y = y + 22
         y = self._biome_y + len(self._biomes()) * ROW + 12
         self._facts_y = y
@@ -84,10 +127,31 @@ class CountryPanel(PanelBase):
         self.closed = True
 
     # --------------------------------------------------------------- drawing
+    def _draw_measurements(self, screen, fonts, x, inner):
+        """Two columns of label-and-figure, the figure right-aligned so the
+        numbers line up down the column."""
+        col_w = (inner - STAT_GAP * (STAT_COLS - 1)) // STAT_COLS
+        for row, pair in enumerate(self._measurements()):
+            y = self._stat_y + row * STAT_ROW
+            for col, cell in enumerate(pair):
+                if cell is None:
+                    continue
+                label, value = cell
+                cx = x + col * (col_w + STAT_GAP)
+                value = ellipsise(fonts.small, value, col_w - 8)
+                used = fonts.small.size(value)[0]
+                draw_text(screen, fonts.small,
+                          ellipsise(fonts.small, label, col_w - used - 14),
+                          (cx, y), P.UI_TEXT_DIM)
+                draw_text(screen, fonts.small, value, (cx + col_w, y), P.UI_TEXT,
+                          right=True)
+
     def draw_body(self, screen, fonts, mouse):
         x = self.rect.x + PAD
         inner = self.rect.w - PAD * 2
         biomes = self._biomes()
+
+        self._draw_measurements(screen, fonts, x, inner)
 
         if biomes:
             draw_text(screen, fonts.small, "MADE OF",
@@ -99,7 +163,7 @@ class CountryPanel(PanelBase):
             draw_text(screen, fonts.small,
                       ellipsise(fonts.small, name, BIOME_LABEL_W - 12), (x, y + 3))
             track = pygame.Rect(bar_x, y + 6, bar_w, 10)
-            pygame.draw.rect(screen, P.UI_PANEL_ALT, track, border_radius=5)
+            pygame.draw.rect(screen, P.UI_TRACK, track, border_radius=5)
             fill = pygame.Rect(bar_x, y + 6, max(2, int(bar_w * share)), 10)
             pygame.draw.rect(screen, P.BIOME_COLOURS.get(bid, P.UI_ACCENT),
                              fill, border_radius=5)

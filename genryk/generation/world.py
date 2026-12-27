@@ -5,9 +5,26 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import biomes as B
+from ..units import altitude_m, format_height
 from . import climate
 from .heightmap import build_elevation
 from .hydrology import build_water
+
+
+# The temperature and rainfall fields are normalised 0-1, not degrees or
+# millimetres, so naming the band is honest where a number would not be.
+_TEMP_BANDS = ((0.18, "frigid"), (0.36, "cold"), (0.56, "mild"),
+               (0.76, "warm"), (1.01, "hot"))
+_RAIN_BANDS = ((0.18, "arid"), (0.36, "dry"), (0.60, "moderate"),
+               (0.80, "wet"), (1.01, "soaking"))
+
+
+def _band(value, bands):
+    value = float(value)
+    for limit, name in bands:
+        if value < limit:
+            return name
+    return bands[-1][1]
 
 
 @dataclass
@@ -39,17 +56,18 @@ class World:
         name = B.NAMES.get(bid, "?")
         if self.water["river"][y, x]:
             name = f"{name} + river"
-        sea = float(self.params.sea_level)
+        metres = altitude_m(float(self.elevation[y, x]), self.params)
+        parts = [name]
         if self.water["land"][y, x]:
-            alt = (float(self.elevation[y, x]) - sea) / max(1.0 - sea, 1e-3)
-            extra = f"alt {alt * 100:.0f}%"
+            parts.append(format_height(metres))
+            # Climate is simulated over land only; quoting it for open ocean
+            # would be reporting a number that means nothing there.
+            parts.append(f"{_band(self.temperature[y, x], _TEMP_BANDS)}"
+                         f" \u00b7 {_band(self.rainfall[y, x], _RAIN_BANDS)}")
         else:
-            depth = (sea - float(self.elevation[y, x])) / max(sea, 1e-3)
-            extra = f"depth {depth * 100:.0f}%"
-        return (
-            f"{name}  |  {extra}  |  temp {self.temperature[y, x]:.2f}"
-            f"  |  rain {self.rainfall[y, x]:.2f}  |  ({x}, {y})"
-        )
+            parts.append(f"{format_height(-metres)} deep")
+        parts.append(f"({x}, {y})")
+        return "  |  ".join(parts)
 
 
 def generate(params, progress=None):

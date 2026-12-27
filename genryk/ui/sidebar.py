@@ -2,14 +2,50 @@
 
 import pygame
 
+from .. import units as U
 from ..config import SIZE_PRESETS
 from ..render import renderer
 from ..render import palette as P
 from .widgets import (Heading, RadioList, SegmentedControl, Slider, Spacer,
-                      TextBox, Toggle)
+                      TextBox, Toggle, Widget, draw_text)
 
 PAD = 14
 GAP = 7
+
+
+class ScaleNote(Widget):
+    """A quiet, read-only pair of lines giving the world's scale.
+
+    Everything else in the app now talks in kilometres and metres, and this is
+    where those numbers come from: how wide one cell is, and how far across the
+    whole map that makes it. Reads the live params, so changing the size preset
+    updates it at once - like the other controls here, it shows what the next
+    world will be, not what the last one was.
+    """
+
+    ROW = 18
+    height = ROW * 2 + 4
+
+    def __init__(self, app):
+        super().__init__("Scale")
+        self.app = app
+
+    def _rows(self):
+        p = self.app.params
+        across = U.cells_to_km(p.width(), p)
+        down = U.cells_to_km(p.height(), p)
+        return [
+            ("One cell", U.format_distance(U.cell_m(p) / 1000.0)),
+            ("Map", f"{U.format_distance(across)}  \u00d7  "
+                    f"{U.format_distance(down)}"),
+        ]
+
+    def draw(self, surf, fonts, mouse):
+        for i, (label, value) in enumerate(self._rows()):
+            y = self.rect.y + 2 + i * self.ROW
+            draw_text(surf, fonts.small, label, (self.rect.x, y), P.UI_TEXT_DIM)
+            draw_text(surf, fonts.small, value, (self.rect.right, y),
+                      P.UI_TEXT_DIM, right=True)
 
 
 def build(app):
@@ -32,6 +68,7 @@ def build(app):
         TextBox("Seed", lambda: app.params.seed, app.set_seed, numeric=True),
         SegmentedControl("Size", list(SIZE_PRESETS.keys()),
                          lambda: app.params.size, app.set_size),
+        ScaleNote(app),
         Spacer(4),
 
         Heading("Land"),
@@ -73,6 +110,7 @@ class Sidebar:
         self.app = app
         self.rect = pygame.Rect(rect)
         self.widgets = build(app)
+        self._canvas = None   # scratch surface, rebuilt only on resize
         self.scroll = 0.0
         self.content_h = 0
         self._layout()
@@ -125,7 +163,13 @@ class Sidebar:
         pygame.draw.line(screen, P.UI_LINE, (self.rect.right - 1, self.rect.y),
                          (self.rect.right - 1, self.rect.bottom), 1)
 
-        canvas = pygame.Surface((self.rect.w, max(self.content_h, self.rect.h)))
+        # Reuse one scratch surface. The contents change every frame (hover
+        # states), but the allocation does not have to: a fresh full-height
+        # Surface per frame was the largest per-frame allocation in the UI.
+        size = (self.rect.w, max(self.content_h, self.rect.h))
+        if self._canvas is None or self._canvas.get_size() != size:
+            self._canvas = pygame.Surface(size)
+        canvas = self._canvas
         canvas.fill(P.UI_PANEL)
         local = self.local_mouse(mouse)
         for w in self.widgets:
@@ -140,6 +184,6 @@ class Sidebar:
             bar_h = max(30, int(track_h * frac))
             limit = max(1, self.content_h - self.rect.h)
             bar_y = self.rect.y + int((track_h - bar_h) * (self.scroll / limit))
-            pygame.draw.rect(screen, P.UI_LINE,
+            pygame.draw.rect(screen, P.UI_LINE_HI,
                              pygame.Rect(self.rect.right - 5, bar_y, 3, bar_h),
                              border_radius=2)

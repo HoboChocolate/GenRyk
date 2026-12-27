@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import units as U
 from .generation import biomes as B
 
 # A country needs at least this many cells before its statistics mean anything.
@@ -191,36 +192,78 @@ def _neighbour_any(mask):
     return p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
 
 
+def _shared_edges(mask, other):
+    """How many cell edges ``mask`` and ``other`` have in common.
+
+    One edge is one cell width of boundary, so this is a real length once
+    multiplied by the cell size - the measure a ruler laid along the grid
+    would give. Being a grid, a slanted coast is measured as a staircase and
+    so comes out longer than a smooth line drawn through it; no fudge factor
+    is applied to hide that, because none of it would be measured either.
+    """
+    return int(
+        (mask[:, :-1] & other[:, 1:]).sum()
+        + (mask[:, 1:] & other[:, :-1]).sum()
+        + (mask[:-1, :] & other[1:, :]).sum()
+        + (mask[1:, :] & other[:-1, :]).sum()
+    )
+
+
+def _extent_cells(mask):
+    """Bounding box of the mask as (width, height) in cells."""
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:
+        return (0, 0)
+    return (int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1)
+
+
 def measure(country, world):
     """Measure a country against the world.
 
     Stores the result on the country as well as returning it, along with where
     its name should sit, so a caller cannot end up holding a country whose
     statistics were calculated but never attached to it.
+
+    Everything is counted in cells and then converted once, through
+    ``genryk.units``, into the square kilometres, kilometres and metres the
+    panels actually print. Both are kept: the cell counts are what the facts
+    are reasoned about, the real units are what gets shown.
     """
     shape = world.elevation.shape
     inside = polygon_mask(country.points, shape)
     water = world.water
     land = water["land"]
+    params = world.params
 
     own_land = inside & land
     cells = int(own_land.sum())
+    total_cells = int(inside.sum())
     country.label_at = label_anchor(inside if cells == 0 else own_land)
 
+    continent = int(land.sum())
     stats = {
         "cells": cells,
-        "total_cells": int(inside.sum()),
+        "total_cells": total_cells,
         "water_cells": int((inside & ~land).sum()),
         "valid": cells >= MIN_CELLS,
+        # Real units. Present even on a country too small to describe, so
+        # nothing downstream has to guess whether they are there.
+        "land_km2": U.cells_to_km2(cells, params),
+        "total_km2": U.cells_to_km2(total_cells, params),
+        "water_km2": U.cells_to_km2(total_cells - cells, params),
+        "share": cells / max(continent, 1),
     }
     if not stats["valid"]:
         stats["facts"] = ["Too small to say much about."]
         stats["biomes"] = []
+        stats["high_m"] = None
+        stats["low_m"] = None
+        stats["mean_alt_m"] = None
+        stats["coast_km"] = None
+        stats["river_km"] = None
+        stats["extent_km"] = None
         country.stats = stats
         return stats
-
-    continent = int(land.sum())
-    stats["share"] = cells / max(continent, 1)
 
     # --- what it is made of ------------------------------------------
     ids, counts = np.unique(world.biomes[own_land], return_counts=True)
@@ -234,6 +277,14 @@ def measure(country, world):
     coast = own_land & _neighbour_any(water["ocean"])
     stats["coast_cells"] = int(coast.sum())
     stats["river_cells"] = int((own_land & water["river"]).sum())
+    # Coastline as a length, not a count of cells: the number of cell edges
+    # where this country's land meets the ocean, times the cell width.
+    stats["coast_km"] = U.cells_to_km(
+        _shared_edges(own_land, water["ocean"]), params)
+    # Rivers run one cell wide, so a count of river cells is a length too.
+    stats["river_km"] = U.cells_to_km(stats["river_cells"], params)
+    ew, ns = _extent_cells(own_land)
+    stats["extent_km"] = (U.cells_to_km(ew, params), U.cells_to_km(ns, params))
     # Counts a child can picture, rather than areas: how many separate lakes,
     # and how many rivers actually make it to the sea inside this border.
     stats["lakes"] = count_bodies(inside & water["lake"])
@@ -245,6 +296,12 @@ def measure(country, world):
     alt = np.clip((elev - sea) / max(1.0 - sea, 1e-3), 0.0, 1.0)
     stats["peak"] = float(alt.max())
     stats["mean_alt"] = float(alt.mean())
+    # The same three heights in metres above sea level. Land is defined as
+    # elevation at or above sea level, so none of these is really negative;
+    # the floor only clears the rounding dust off a cell sitting exactly on it.
+    stats["high_m"] = max(0.0, float(U.altitude_m(float(elev.max()), params)))
+    stats["low_m"] = max(0.0, float(U.altitude_m(float(elev.min()), params)))
+    stats["mean_alt_m"] = max(0.0, float(U.altitude_m(float(elev.mean()), params)))
     stats["temp"] = float(world.temperature[own_land].mean())
     stats["rain"] = float(world.rainfall[own_land].mean())
 
@@ -259,9 +316,16 @@ def measure(country, world):
 
 
 def _facts(stats, world, own_land):
-    """Two or three things worth saying, picked for being distinctive."""
+    """Two or three things worth saying, picked for being distinctive.
+
+    Each candidate carries a weight, the heaviest three win, and every number
+    quoted is one that was measured - kilometres and metres rather than the
+    grid the measuring happened on.
+    """
     candidates = []
     land = world.water["land"]
+    coast_km = stats["coast_km"]
+    ew_km, ns_km = stats["extent_km"]
 
     top_name, _, top_share = stats["biomes"][0]
     if top_share > 0.55:
@@ -274,17 +338,22 @@ def _facts(stats, world, own_land):
     if stats["coast_cells"] == 0:
         candidates.append((10, "Landlocked. No coast at all."))
     elif stats["coast_cells"] / max(stats["cells"], 1) > 0.42:
-        candidates.append((8, "Nearly all of it is coastline."))
+        candidates.append((8, f"Nearly all coastline — {U.format_distance(coast_km)} of it."))
+    else:
+        candidates.append((3, f"{U.format_distance(coast_km)} of coastline."))
 
     if stats["has_summit"]:
-        candidates.append((10, "Holds the highest ground on the continent."))
+        candidates.append((10, "Holds the highest ground on the continent, "
+                               f"{U.format_height(stats['high_m'])} up."))
     elif stats["peak"] > 0.78:
-        candidates.append((6, "Serious mountains in here."))
+        candidates.append((6, "Serious mountains — "
+                              f"{U.format_height(stats['high_m'])} at the highest."))
 
     if stats["river_mouths"] >= 4:
         candidates.append((8, f"{stats['river_mouths']} rivers reach the sea here."))
     elif stats["river_cells"] >= max(12, stats["cells"] * 0.03):
-        candidates.append((7, "River country — well watered throughout."))
+        candidates.append((7, "River country — "
+                              f"{U.format_distance(stats['river_km'])} of it."))
     elif stats["river_cells"] == 0:
         candidates.append((7, "Not one river crosses it."))
 
@@ -292,6 +361,13 @@ def _facts(stats, world, own_land):
         candidates.append((7, f"Lake-studded — {stats['lakes']} of them."))
     elif stats["lakes"] == 1:
         candidates.append((4, "One lake sits inside its borders."))
+
+    # Long and thin is worth a line, and the bounding box says so honestly.
+    long_km, short_km = max(ew_km, ns_km), min(ew_km, ns_km)
+    if short_km > 0 and long_km / short_km > 2.2:
+        way = "east to west" if ew_km >= ns_km else "north to south"
+        candidates.append((5, f"Long and narrow — {U.format_distance(long_km)} "
+                              f"{way}, {U.format_distance(short_km)} the other."))
 
     # Compared with the continent as a whole
     mean_rain = float(world.rainfall[land].mean())
@@ -305,28 +381,67 @@ def _facts(stats, world, own_land):
     elif stats["temp"] > mean_temp + 0.18:
         candidates.append((6, "Hot, even by this continent's standards."))
 
-    if stats["share"] > 0.33:
-        candidates.append((8, "Takes up a third of the whole landmass."))
+    # The summary line above already gives the area and the share, so these
+    # say something the numbers do not rather than repeating them.
+    if stats["share"] > 0.5:
+        candidates.append((8, "More land than all the rest of the continent together."))
+    elif stats["share"] > 0.33:
+        candidates.append((8, "A third of the continent, or more, lies inside this border."))
     elif stats["share"] < 0.02:
-        candidates.append((5, "A small country."))
+        candidates.append((5, "A small country — under a fiftieth of the continent."))
 
     candidates.sort(key=lambda c: -c[0])
     picked = [text for _, text in candidates[:3]]
     return picked or ["Nothing much stands out about it."]
 
 
+# Plain-English shares. A reader takes in "about a fifth" faster than "19.4%",
+# so a share close enough to a simple fraction is said that way instead.
+_FRACTIONS = [
+    (1 / 2, "about half"),
+    (2 / 5, "about two fifths"),
+    (1 / 3, "about a third"),
+    (1 / 4, "about a quarter"),
+    (1 / 5, "about a fifth"),
+    (1 / 6, "about a sixth"),
+    (1 / 8, "about an eighth"),
+    (1 / 10, "about a tenth"),
+    (1 / 12, "about a twelfth"),
+    (1 / 16, "about a sixteenth"),
+    (1 / 20, "about a twentieth"),
+]
+
+
+def _share_phrase(share):
+    """How much of the continent this is, in words where words will do."""
+    if share >= 0.95:
+        return "very nearly the whole continent"
+    if share >= 0.75:
+        return "most of the continent"
+    for value, phrase in _FRACTIONS:
+        # Within 12% of a simple fraction is close enough to call it that.
+        if abs(share - value) <= value * 0.12:
+            return f"{phrase} of the continent"
+    percent = share * 100.0
+    if percent >= 10:
+        return f"{percent:.0f}% of the continent"
+    if percent >= 1:
+        return f"{percent:.1f}% of the continent"
+    if percent >= 0.01:
+        return f"{percent:.2f}% of the continent"
+    return "a rounding error of the continent"
+
+
 def describe_size(stats):
-    """One line on how big it is, relative to the continent."""
+    """One line on how big it is: the area, and what share of the continent."""
+    if not stats:
+        return "\u2014"
+    if not stats.get("cells"):
+        return "No dry land inside this border"
+    area = U.format_area(stats.get("land_km2"))
     if not stats.get("valid"):
-        return "—"
-    share = stats["share"] * 100.0
-    if share >= 10:
-        size = f"{share:.0f}%"
-    elif share >= 1:
-        size = f"{share:.1f}%"
-    else:
-        size = f"{share:.2f}%"
-    return f"{size} of the continent  ·  {stats['cells']:,} cells"
+        return f"{area} — too small to measure properly"
+    return f"{area} — {_share_phrase(stats['share'])}"
 
 
 # ------------------------------------------------------------- city sites
@@ -340,6 +455,25 @@ def _within(mask, x, y, radius):
     return bool(mask[y0:y1, x0:x1].any())
 
 
+# How far out a city bothers to look for water. Beyond this the answer is
+# "nowhere near", and a number would be no more use than that.
+SEARCH_CELLS = 40
+
+
+def _nearest(mask, x, y, limit=SEARCH_CELLS):
+    """Distance in cells to the nearest set cell, or None if none is within
+    ``limit``. Straight-line distance between cell centres."""
+    h, w = mask.shape
+    x0, x1 = max(0, x - limit), min(w, x + limit + 1)
+    y0, y1 = max(0, y - limit), min(h, y + limit + 1)
+    window = mask[y0:y1, x0:x1]
+    if not window.any():
+        return None
+    ys, xs = np.nonzero(window)
+    d2 = (xs + x0 - x) ** 2 + (ys + y0 - y) ** 2
+    return float(np.sqrt(d2.min()))
+
+
 def measure_site(capital, world):
     """What the ground is like where a city has been put.
 
@@ -350,19 +484,32 @@ def measure_site(capital, world):
     x = int(np.clip(int(capital.pos[0]), 0, w - 1))
     y = int(np.clip(int(capital.pos[1]), 0, h - 1))
     water = world.water
-    sea = float(world.params.sea_level)
+    params = world.params
+    sea = float(params.sea_level)
 
     elev = float(world.elevation[y, x])
     alt = max(0.0, (elev - sea) / max(1.0 - sea, 1e-3))
+
+    def km(cells):
+        return None if cells is None else U.cells_to_km(cells, params)
+
     site = {
         "biome": B.NAMES.get(int(world.biomes[y, x]), "?"),
         "alt": alt,
+        # Height of the ground here, in metres above sea level. Negative if
+        # the city was dropped in the sea, which measure_site allows.
+        "alt_m": float(U.altitude_m(elev, params)),
         "temp": float(world.temperature[y, x]),
         "rain": float(world.rainfall[y, x]),
         "on_land": bool(water["land"][y, x]),
         "on_river": _within(water["river"], x, y, 1),
         "on_coast": _within(water["ocean"], x, y, 2),
         "by_lake": _within(water["lake"], x, y, 2),
+        # How far to each kind of water, in km, or None if it is further off
+        # than a city would care about.
+        "coast_km": km(_nearest(water["ocean"], x, y)),
+        "river_km": km(_nearest(water["river"], x, y)),
+        "lake_km": km(_nearest(water["lake"], x, y)),
     }
 
     facts = []
@@ -382,11 +529,22 @@ def measure_site(capital, world):
     if site["by_lake"]:
         facts.append("Sits on a lake shore.")
     if site["alt"] > 0.72:
-        facts.append("High in the mountains. Hard to reach, hard to attack.")
+        facts.append(f"High in the mountains, {U.format_height(site['alt_m'])} "
+                     "up. Hard to reach, hard to attack.")
     elif site["alt"] < 0.08 and site["on_land"]:
-        facts.append("Low-lying, barely above the waterline.")
+        if site["alt_m"] < 1.0:
+            facts.append("Right down at the waterline.")
+        else:
+            facts.append("Low-lying — only "
+                         f"{U.format_height(site['alt_m'])} above the sea.")
     if not site["on_river"] and not site["on_coast"] and not site["by_lake"]:
-        facts.append("No water nearby — someone will have to dig wells.")
+        reach = min((d for d in (site["coast_km"], site["river_km"],
+                                 site["lake_km"]) if d is not None), default=None)
+        if reach is None:
+            facts.append("Nowhere near water — someone will have to dig wells.")
+        else:
+            facts.append(f"The nearest water is {U.format_distance(reach)} off "
+                         "— someone will have to dig wells.")
     if site["temp"] < 0.22:
         facts.append("Bitterly cold most of the year.")
     elif site["temp"] > 0.78 and site["rain"] < 0.3:
@@ -398,7 +556,9 @@ def measure_site(capital, world):
 
 
 def describe_site(site):
-    """One line under the capital's name."""
+    """One line under the capital's name: what it stands on, and how high."""
     if not site:
-        return "—"
-    return f"{site['biome']}  ·  altitude {site['alt'] * 100:.0f}%"
+        return "\u2014"
+    if not site.get("on_land", True):
+        return f"{site['biome']}  ·  under water"
+    return f"{site['biome']}  ·  {U.format_height(site.get('alt_m'))}"

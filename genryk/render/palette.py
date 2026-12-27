@@ -39,15 +39,105 @@ BORDER_COLOURS = [
 ]
 
 # --- UI chrome --------------------------------------------------------------
-UI_BG = (26, 28, 34)
-UI_PANEL = (34, 37, 45)
-UI_PANEL_ALT = (42, 46, 56)
-UI_LINE = (62, 68, 82)
-UI_TEXT = (226, 230, 238)
-UI_TEXT_DIM = (142, 150, 166)
-UI_ACCENT = (108, 170, 220)
-UI_ACCENT_DIM = (62, 96, 128)
-UI_WARN = (222, 142, 92)
+# A cool, deep dark theme with genuinely separated elevation levels and one
+# vivid teal accent. Everything below the divider is chrome only: no map data
+# is read from here, so these can be restyled freely.
+#
+# Elevation, darkest first:
+#   UI_BG      the window itself, and the inside of recessed wells
+#   UI_WELL    text inputs and inset tracks, a hair above the background
+#   UI_PANEL   panels, the sidebar, floating cards
+#   UI_PANEL_ALT  the toolbar and status bar - a panel that sits above a panel
+#   UI_RAISED  a control resting on a panel (buttons, segment containers)
+
+UI_BG = (13, 16, 22)
+UI_WELL = (11, 14, 19)
+UI_PANEL = (22, 26, 34)
+UI_PANEL_ALT = (32, 38, 48)
+UI_RAISED = (48, 56, 69)
+UI_RAISED_HI = (62, 72, 88)        # a raised control under the pointer
+UI_RAISED_LO = (26, 31, 40)        # a raised control being pressed in
+
+# Hairlines. SOFT and LINE are dividers - decoration, drawn between things
+# that are already distinct. UI_LINE_HI is different in kind: it is the edge
+# that tells you something is a control you can use, so it is set light
+# enough to clear WCAG 1.4.11's 3:1 against both UI_PANEL (3.47:1) and
+# UI_PANEL_ALT (3.03:1). Do not darken it to taste.
+UI_LINE = (52, 60, 74)
+UI_LINE_SOFT = (37, 43, 54)
+UI_LINE_HI = (98, 112, 134)
+
+# Type. TEXT for body, DIM for secondary, MUTE for disabled only.
+UI_TEXT = (233, 238, 245)
+UI_TEXT_DIM = (150, 161, 179)
+UI_TEXT_MUTE = (106, 116, 133)
+UI_TEXT_HEAD = (196, 206, 222)     # section headings: above DIM, below TEXT
+
+# The accent. Used sparingly: focus, selection, the active tool, filled track.
+UI_ACCENT = (56, 214, 199)
+UI_ACCENT_HI = (120, 240, 227)     # hover / the lit edge of a handle
+UI_ACCENT_SOFT = (28, 94, 96)      # fill behind a selected row
+UI_ACCENT_DIM = (22, 72, 74)       # fill behind a resting accented control
+UI_ACCENT_MUTE = (18, 52, 56)      # the quietest accent wash
+UI_ACCENT_INK = (5, 24, 25)        # text laid on top of a full-accent fill
+
+# Status. WARN advises, DANGER destroys - they are deliberately unalike.
+UI_WARN = (245, 170, 72)
+UI_WARN_DIM = (84, 56, 22)
+UI_DANGER = (255, 124, 116)
+UI_DANGER_DIM = (88, 34, 34)
+UI_OK = (104, 216, 142)
+
+# Parts that are neither surface nor type.
+UI_SHADOW = (3, 5, 9)              # the colour soft shadows are built from
+UI_TRACK = (38, 44, 55)            # the unfilled part of a slider track
+UI_KNOB = (240, 246, 250)          # slider handles and switch knobs
+UI_FOCUS = UI_ACCENT               # the focus ring and its glow
+
+#: Every chrome colour by name, for swatch sheets and theme tooling.
+UI_CHROME = {
+    "UI_BG": UI_BG, "UI_WELL": UI_WELL, "UI_PANEL": UI_PANEL,
+    "UI_PANEL_ALT": UI_PANEL_ALT, "UI_RAISED": UI_RAISED,
+    "UI_RAISED_HI": UI_RAISED_HI, "UI_RAISED_LO": UI_RAISED_LO,
+    "UI_LINE": UI_LINE, "UI_LINE_SOFT": UI_LINE_SOFT, "UI_LINE_HI": UI_LINE_HI,
+    "UI_TEXT": UI_TEXT, "UI_TEXT_DIM": UI_TEXT_DIM, "UI_TEXT_MUTE": UI_TEXT_MUTE,
+    "UI_TEXT_HEAD": UI_TEXT_HEAD, "UI_ACCENT": UI_ACCENT,
+    "UI_ACCENT_HI": UI_ACCENT_HI, "UI_ACCENT_SOFT": UI_ACCENT_SOFT,
+    "UI_ACCENT_DIM": UI_ACCENT_DIM, "UI_ACCENT_MUTE": UI_ACCENT_MUTE,
+    "UI_ACCENT_INK": UI_ACCENT_INK, "UI_WARN": UI_WARN, "UI_WARN_DIM": UI_WARN_DIM,
+    "UI_DANGER": UI_DANGER, "UI_DANGER_DIM": UI_DANGER_DIM, "UI_OK": UI_OK,
+    "UI_SHADOW": UI_SHADOW, "UI_TRACK": UI_TRACK, "UI_KNOB": UI_KNOB,
+}
+
+
+def mix(a, b, t):
+    """Blend two colours. ``t`` of 0 gives ``a``, 1 gives ``b``.
+
+    Used at build time to make hover and disabled variants, never per frame.
+    """
+    t = min(max(float(t), 0.0), 1.0)
+    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def dim(colour, amount=0.45, towards=UI_PANEL):
+    """A washed-out version of a colour, for a control that is switched off."""
+    return mix(colour, towards, amount)
+
+
+def relative_luminance(colour):
+    """WCAG relative luminance of an RGB triple."""
+    chan = []
+    for v in colour[:3]:
+        v /= 255.0
+        chan.append(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2]
+
+
+def contrast_ratio(fg, bg):
+    """WCAG contrast ratio between two opaque colours."""
+    a, b = relative_luminance(fg), relative_luminance(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def biome_lut():

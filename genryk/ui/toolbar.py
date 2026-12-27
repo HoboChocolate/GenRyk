@@ -23,6 +23,12 @@ SEPARATOR = 16
 MIN_BUTTON_W = 46
 
 
+def _danger(button):
+    """Mark a button destructive, in a way that reads where it is built."""
+    button.danger = True
+    return button
+
+
 class Toolbar:
     def __init__(self, app, rect):
         self.app = app
@@ -38,8 +44,10 @@ class Toolbar:
                 Button("Regenerate", app.regenerate, primary=True),
                 Button("New seed", app.randomise_seed),
             ]},
+            # The tool names come from the app, so the toolbar and the keyboard
+            # shortcuts can never drift apart.
             {"name": "tools", "priority": 0, "items": [
-                SegmentedControl("Tool", ["pan", "country", "edit", "capital", "label"],
+                SegmentedControl("Tool", list(app.MODES),
                                  lambda: app.mode, app.set_mode,
                                  labeller=lambda v: v.title()),
             ]},
@@ -50,7 +58,10 @@ class Toolbar:
             ]},
             {"name": "edit", "priority": 3, "items": [
                 Button("Undo", app.undo_annotation),
-                Button("Clear", app.clear_annotations),
+                # Clearing throws away every annotation, so it is marked
+                # destructive. ``danger`` is set after construction - the
+                # Button constructor takes primary only.
+                _danger(Button("Clear", app.clear_annotations)),
             ]},
             {"name": "view", "priority": 4, "items": [
                 Button("Fit", app.fit_view),
@@ -87,10 +98,29 @@ class Toolbar:
                 break
             shown.remove(max(droppable, key=lambda g: g["priority"]))
 
+        # Once the droppable groups are gone the tool picker is still there, and
+        # with six tools it can outgrow a narrow window on its own. Rather than
+        # run off the edge it gives back what is left over, down to a floor; its
+        # cells pick a smaller font to suit (see SegmentedControl.draw).
+        widths = {id(i): self._item_width(i, fonts)
+                  for g in shown for i in g["items"]}
+        total = (sum(self._group_width(g, fonts) for g in shown)
+                 + SEPARATOR * (len(shown) - 1))
+        overflow = total - available
+        if overflow > 0:
+            for group in shown:
+                for item in group["items"]:
+                    if not isinstance(item, SegmentedControl):
+                        continue
+                    floor = MIN_BUTTON_W * len(item.options) * 0.7
+                    give = min(overflow, max(widths[id(item)] - floor, 0))
+                    widths[id(item)] -= give
+                    overflow -= give
+
         y = self.rect.y + (self.rect.h - BUTTON_H) // 2
         for group in shown:
             for item in group["items"]:
-                width = self._item_width(item, fonts)
+                width = widths[id(item)]
                 item.height = BUTTON_H
                 item.rect = pygame.Rect(int(x), y, int(width), BUTTON_H)
                 x += width + GAP

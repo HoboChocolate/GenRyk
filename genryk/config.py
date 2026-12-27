@@ -70,6 +70,14 @@ class GenParams:
     seed: int = 1337
     size: str = DEFAULT_SIZE
 
+    # world scale: what one dimensionless cell and one unit of elevation
+    # are worth in the real world, so the UI can talk in km and metres.
+    # SIZE_PRESETS stays in cells, so a bigger preset is a bigger
+    # continent at the same resolution, not a finer-grained one.
+    # genryk.units does the conversion and the formatting.
+    cell_m: float = 2000.0           # metres across one simulation cell
+    max_alt_m: float = 4200.0        # metres above sea level at elevation 1.0
+
     # land shape
     sea_level: float = 0.32          # 0..1 threshold on normalised elevation
     roughness: float = 0.55          # fBm persistence -> jagged vs smooth
