@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Launch GenRyk from anywhere, from a menu entry or a terminal.
+set -euo pipefail
+
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+
+# Ties the window to the desktop entry, so the taskbar shows GenRyk's own icon
+# and name rather than a generic Python one.
+export SDL_VIDEO_X11_WMCLASS=GenRyk
+
+fail() {
+    # Started from a menu there is no terminal to print to, so say it in a
+    # dialog if the desktop has one to offer.
+    local msg="$1"
+    echo "GenRyk: $msg" >&2
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --error --no-wrap --title="GenRyk" --text="$msg" 2>/dev/null || true
+    elif command -v kdialog >/dev/null 2>&1; then
+        kdialog --error "$msg" 2>/dev/null || true
+    elif command -v xmessage >/dev/null 2>&1; then
+        xmessage -center "GenRyk: $msg" 2>/dev/null || true
+    fi
+    exit 1
+}
+
+command -v python3 >/dev/null 2>&1 || fail "python3 is not installed."
+
+if ! python3 -c "import numpy, pygame" >/dev/null 2>&1; then
+    fail "GenRyk needs numpy and pygame.
+
+Install them with:
+    pip install --user -r $here/requirements.txt"
+fi
+
+cd "$here"
+exec python3 main.py "$@"

@@ -16,6 +16,35 @@ python3 main.py
 
 Options: `python3 main.py --seed 4242 --size large`
 
+## Putting it in the menu
+
+```bash
+./install.sh
+```
+
+Adds GenRyk to the applications menu with its own icon, for your user only -
+no root, nothing outside `~/.local/share`. It writes a desktop entry pointing
+at wherever this folder happens to live, installs the icon at every size the
+theme might ask for, and refreshes the icon cache. `./uninstall.sh` takes it
+back out and leaves the code alone.
+
+`bin/genryk` is the launcher itself and works from a terminal too. Started
+from the menu there is no terminal to print to, so if numpy or pygame are
+missing it says so in a dialog rather than failing silently.
+
+## The icon
+
+The icon is a real continent. Seed 44, traced out of the generator rather than
+drawn: the coastline and each elevation band were pulled from the actual
+simulation as vectors, simplified, and laid down as nested shapes.
+
+Legibility set the limits. A traced coastline on its own is a green blob by
+the time it is 48 pixels wide, so the bands inside it do the work - the shape
+is still readable at 16. The higher bands are only drawn when they cover a
+small enough share of the land to read as peaks; left in unconditionally they
+sprawl across a plateau and look like a grey lake. `assets/genryk.svg` is the
+source, and `devtools` in the repo history has the script that built it.
+
 ## Interface
 
 The **toolbar** across the top holds the things you *do*: regenerate, pick a
@@ -169,6 +198,11 @@ pixels.
 ## Layout
 
 ```
+install.sh                  add to the applications menu
+uninstall.sh                take it back out
+bin/genryk                  the launcher
+assets/genryk.svg           the icon, traced from seed 44
+assets/icons/               the same icon at each size a theme may want
 main.py                     entry point
 genryk/
   config.py                 GenParams - every knob, serialisable

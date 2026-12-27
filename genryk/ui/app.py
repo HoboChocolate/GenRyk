@@ -23,6 +23,9 @@ from .sidebar import Sidebar
 from .toolbar import Toolbar
 from .widgets import Fonts, draw_text
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ICON = os.path.join(ROOT, "assets", "icons", "genryk-64.png")
+
 STATUS_H = 26
 
 HELP_LINES = [
@@ -51,6 +54,7 @@ class App:
     def __init__(self, params=None):
         pygame.display.init()
         pygame.font.init()
+        self._set_window_icon()
 
         # Ask the desktop how much room there is before making the
         # window, so it never opens larger than the screen.
@@ -105,6 +109,19 @@ class App:
         self._relayout()
 
         self.regenerate()
+
+    @staticmethod
+    def _set_window_icon():
+        """Wear GenRyk's own icon rather than the default pygame one.
+
+        Set before the window exists, which is when the window manager reads
+        it. An icon is a nicety, so a missing or unreadable file must never be
+        the reason the app fails to start.
+        """
+        try:
+            pygame.display.set_icon(pygame.image.load(ICON))
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- layout
     def _toolbar_rect(self):
@@ -488,8 +505,7 @@ class App:
 
     # -------------------------------------------------------------- file I/O
     def _project_dir(self, name):
-        base = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__)))), name)
+        base = os.path.join(ROOT, name)
         os.makedirs(base, exist_ok=True)
         return base
 
